@@ -16,12 +16,13 @@ Um orquestrador reinicia ou retira o serviço conforme estas respostas. Uma depe
 - Cada cliente tem um limite de pedidos por janela fixa: 300 por minuto, ligado por omissão. O excedente recebe `429` com `Retry-After`.
 - Cliente é o par inquilino e endereço, ou só o endereço se não houver credencial válida. Um token errado também conta: adivinhar tokens é o que mais precisa de limite.
 - As sondas ficam fora do limitador.
-- O limitador é por processo e diz que o é ([ADR 0015](0015-distributed-rate-limit.md)).
+- O limitador é por processo; as réplicas podem partilhar um limite ([ADR 0015](0015-distributed-rate-limit.md)).
 
 | Variável | Omissão | |
 |---|---|---|
 | `ONDJANGO_RATE_LIMIT_MAX_REQUESTS` | 300 | 0 desliga |
 | `ONDJANGO_RATE_LIMIT_WINDOW_SECS` | 60 | |
+| `ONDJANGO_RATE_LIMIT_SHARED` | `false` | [ADR 0015](0015-distributed-rate-limit.md) |
 | `ONDJANGO_TRUST_FORWARDED_FOR` | `false` | `true` **só** atrás de um proxy de confiança: usa a última entrada de `X-Forwarded-For` |
 | `ONDJANGO_SHUTDOWN_DRAIN_SECS` | 5 | quanto tempo atende depois do sinal |
 

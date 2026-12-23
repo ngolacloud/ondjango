@@ -14,6 +14,7 @@ import orders_facade
 import json
 import io
 import os
+import time
 
 fn fresh_store() {
     let address = os.env("TEST_DATABASE_URL")
@@ -452,6 +453,63 @@ fn test_the_limiter_answers_429_and_spares_the_probes() {
     assert(ask(app, "/v1/orders", "guess-3")["status"] == 429, "so they cannot be guessed at will")
 }
 
+/// The shared limit without a database: `limit` for everybody, or no answer at all.
+struct Together {
+    limit: int
+    asked: any
+}
+
+impl Together {
+    fn call(self, _op: string, arg) {
+        self.asked.push(arg)
+        if self.limit < 0 {
+            return Err("down")
+        }
+        return Ok(if len(self.asked) > self.limit { 1500 } else { 0 })
+    }
+}
+
+fn test_replicas_share_one_limit() {
+    let limits = Together { limit: 3, asked: [] }
+    let one = limited(3, fn() => Ok(nil)).sharing(limits)
+    let two = limited(3, fn() => Ok(nil)).sharing(limits)
+    for app in [one, two, one] {
+        assert(ask(app, "/v1/orders", "shop-token")["status"] == 200, "three between them")
+    }
+    let r = ask(two, "/v1/orders", "shop-token")
+    assert(r["status"] == 429 && r["headers"]["Retry-After"] == "2", "the fourth is refused, though this replica has served one")
+    assert(limits.asked[0][1] == 3 && limits.asked[0][2] == 60000, "asked with the limit and the window")
+    let before = len(limits.asked)
+    for _i in 0..5 {
+        assert(ask(two, "/v1/orders", "shop-token")["status"] == 429, "still refused")
+    }
+    ask(two, "/health/ready", nil)
+    assert(len(limits.asked) == before, "and insisting, or probing, does not reach the database")
+}
+
+fn test_without_the_shared_limit_each_replica_keeps_its_own() {
+    let app = limited(2, fn() => Ok(nil)).sharing(Together { limit: -1, asked: [] })
+    assert(ask(app, "/v1/orders", "shop-token")["status"] == 200 && ask(app, "/v1/orders", "shop-token")["status"] == 200, "served")
+    assert(ask(app, "/v1/orders", "shop-token")["status"] == 429, "up to the limit of the process")
+}
+
+fn test_a_shared_refusal_ends_when_it_said() {
+    let clock = [100000]
+    let edge = edge_at(clock, 5, 1000)
+    edge.admit("a")
+    assert(edge.exhausted("a", 1500) == 2, "whole seconds")
+    clock[0] += 1499
+    assert(edge.admit("a") == 1, "not yet")
+    clock[0] += 1
+    assert(edge.admit("a") == 0, "now")
+}
+
+fn test_a_switch_is_true_or_false() {
+    let with = fn(value) => ondjango_edge.settings(fn(name) => if name == "ONDJANGO_RATE_LIMIT_SHARED" { value } else { nil })
+    assert(with("true")?.shared && !with("false")?.shared && !with(nil)?.shared, "read")
+    assert(is_err(with("yes")), "nothing else")
+}
+
 fn test_a_check_that_hangs_is_a_no() {
     let clock = [10000]
     let edge = edge_at(clock, 0, 10)
@@ -602,4 +660,47 @@ fn test_postgres_refusing_a_row_dead_letters_the_event() {
     let refused = fn(uow, _event) => uow.transaction(ondjango_store.global_scope(), fn(tx) => Ok(tx.put("t", json.parse("\"\\u0000\"")?, {})))
     ondjango_store.drain(ondjango_store.patient(store), [ondjango_store.subscriber("bad", inventory_facade.received(), refused)], 2, 0.0)
     assert(len(answer(store, "dead_letters", nil)) == 1, "kept for an operator, and the relay goes on")
+}
+
+fn limiter(address) {
+    match ondjango_postgres.limiter(address) {
+        Ok(l) => {
+            return l
+        }
+        Err(why) => {
+            assert(false, why)
+        }
+    }
+}
+
+fn test_postgres_counts_for_every_replica() {
+    let address = os.env("TEST_DATABASE_URL")
+    if address == nil {
+        return nil
+    }
+    let db = fresh_store()
+    assert(is_ok(db.ask("TRUNCATE ondjango.rate_limits", [])), "emptied")
+    let one = limiter(address)
+    let two = limiter(address)
+    assert(one.hit("a", 2, 150) == Ok(0) && two.hit("a", 2, 150) == Ok(0), "two between them")
+    let left = one.hit("a", 2, 150)?
+    assert(left > 0 && left <= 150, "then how long to wait, not ${left}")
+    assert(two.hit("b", 2, 150) == Ok(0), "another client has its own")
+    assert(one.hit(json.parse("\"\\u0000\"")?, 2, 150) == Ok(0), "any text is a client")
+    time.sleep(0.16)
+    assert(one.hit("a", 2, 150) == Ok(0) && two.hit("a", 2, 150) == Ok(0) && one.hit("a", 2, 150)? > 0, "a new window, and a whole budget")
+    // Cut like a restart does: the next request must not notice.
+    assert(is_ok(db.ask("SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid()", [])), "cut")
+    assert(one.hit("a", 2, 150)? > 0, "still counting")
+    time.sleep(0.31)
+    one.hit("c", 2, 150)
+    assert(db.ask("SELECT count(*) FROM ondjango.rate_limits", [])? == [[1]], "and old clients are forgotten")
+}
+
+fn test_a_limiter_without_its_database_gets_out_of_the_way() {
+    let lost = limiter("postgres://u@127.0.0.1:1/x")
+    assert(is_err(lost.hit("a", 1, 1000)), "no answer")
+    for _i in 0..100 {
+        assert(lost.hit("a", 1, 1000) == Err("the shared rate limit is paused"), "nor does it try each time")
+    }
 }

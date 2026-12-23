@@ -11,6 +11,8 @@ import sql
 import json
 import time
 import encoding
+import hash
+import log
 
 /// How long a relay has to settle an event before another replica may take it.
 fn lease_secs() -> int {
@@ -218,4 +220,97 @@ impl Postgres {
 
 fn event_of(r) {
     return Ok({"position": r[0], "id": "evt-${r[0]}", "topic": r[1], "tenant": r[2], "data": json.parse(r[3])?})
+}
+
+// ── The shared rate limit ──────────────────────────────────────────────────
+/// How long a request may wait for the limiter, and how long the limiter then stays
+/// away from a database that did not answer.
+fn limiter_timeout_ms() -> int {
+    return 500
+}
+
+fn limiter_pause_ms() -> int {
+    return 2000
+}
+
+/// The limit the replicas share: `call("hit", (client, most, window_ms))` is `Ok(0)`, or
+/// `Ok(milliseconds to wait)`, or `Err` when the database cannot say. It has its own
+/// connection, so that neither it nor the store waits for the other.
+struct Limiter {
+    options: any
+    conn: any
+    paused_until: int
+    swept: int
+}
+
+fn limiter(address: string) {
+    let o = options(address)?
+    o["connect_timeout_ms"] = limiter_timeout_ms()
+    o["read_timeout_ms"] = limiter_timeout_ms()
+    return Ok(Limiter { options: o, conn: nil, paused_until: 0, swept: 0 })
+}
+
+/// Whether the shared limit can start: its migration is separate from the store's.
+fn check_limiter(address: string) {
+    let found = store(address)?.ask("SELECT to_regprocedure('ondjango.hit(text,bigint,bigint)') IS NOT NULL", [])?
+    if !found[0][0] {
+        return Err("the database has no ondjango.hit: apply pkgs/ondjango_postgres/migrations/0002_rate_limits.sql")
+    }
+    return Ok(nil)
+}
+
+impl Limiter {
+    fn ask(self, statement: string, params) {
+        if self.conn == nil {
+            self.conn = sql.postgres(self.options)?
+        }
+        let result = self.conn.rows(statement, params)
+        if is_err(result) {
+            self.conn.close()
+            self.conn = nil
+        }
+        return result
+    }
+    fn hit(self, client: string, most: int, window_ms: int) {
+        let began = time.unix_millis()
+        if began < self.paused_until {
+            return Err("the shared rate limit is paused")
+        }
+        // Hashed: whatever a client puts in its address is a valid key, and a short one.
+        let params = [hash.sha256_hex(client.to_bytes()), most, window_ms]
+        let statement = "SELECT ondjango.hit($1, $2::bigint, $3::bigint)"
+        let mut answer = self.ask(statement, params)
+        // A connection that a restart cut fails at once. Counting twice does no harm.
+        if is_err(answer) && time.unix_millis() - began < 100 {
+            answer = self.ask(statement, params)
+        }
+        match answer {
+            Ok(rows) => {
+                self.sweep(window_ms)
+                return Ok(rows[0][0])
+            }
+            Err(why) => {
+                self.paused_until = time.unix_millis() + limiter_pause_ms()
+                log.error("rate limit: the database did not answer; each replica is on its own", [("reason", why)])
+                return Err(why)
+            }
+        }
+    }
+    /// Forgets, now and then, the clients whose window is long over.
+    fn sweep(self, window_ms: int) {
+        let now = time.unix_millis()
+        if now - self.swept < window_ms {
+            return nil
+        }
+        self.swept = now
+        let _ = self.ask("DELETE FROM ondjango.rate_limits WHERE client IN (SELECT client FROM ondjango.rate_limits WHERE started < now() - 2 * $1::bigint * interval '1 ms' LIMIT 10000 FOR UPDATE SKIP LOCKED)", [window_ms])
+        return nil
+    }
+    fn call(self, op: string, arg) {
+        if op != "hit" {
+            return Err("unknown operation `${op}`")
+        }
+        let (client, most, window_ms) = arg
+        return self.hit(client, most, window_ms)
+    }
 }

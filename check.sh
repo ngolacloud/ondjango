@@ -31,7 +31,7 @@ echo "-- tests"; (cd apps/shop_api && env -u TEST_DATABASE_URL "$AYIZE" test src
 fresh_database() {
   psql "$TEST_DATABASE_URL" -v ON_ERROR_STOP=1 -q1 \
     -c 'SET client_min_messages = warning; DROP SCHEMA IF EXISTS ondjango CASCADE' \
-    -f pkgs/ondjango_postgres/migrations/0001_store.sql
+    $(printf -- '-f %s ' pkgs/ondjango_postgres/migrations/*.sql)
 }
 if [ -n "${TEST_DATABASE_URL:-}" ]; then
   name=${TEST_DATABASE_URL%%\?*}

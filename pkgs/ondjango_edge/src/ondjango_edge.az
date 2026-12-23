@@ -2,7 +2,8 @@
 // much each client has asked for, and whether the service is ready.
 //
 // It is the state of ONE task, apart from the store's, so that a slow database never
-// holds up the limiter. The limit is per process: N replicas let N times as much through.
+// holds up the limiter. This limit is per process: N replicas let N times as much through,
+// unless they also share one (`ondjango_http.App.sharing`).
 import time
 
 struct Settings {
@@ -10,11 +11,12 @@ struct Settings {
     window_secs: int
     trust_forwarded_for: bool
     drain_secs: int
+    shared: bool
 }
 
 /// 300 requests a minute for each client, as Seiva does.
 fn defaults() {
-    return Settings { max_requests: 300, window_secs: 60, trust_forwarded_for: false, drain_secs: 5 }
+    return Settings { max_requests: 300, window_secs: 60, trust_forwarded_for: false, drain_secs: 5, shared: false }
 }
 
 /// The settings in the environment, read by `env(name)`. A value that makes no sense
@@ -22,6 +24,7 @@ fn defaults() {
 ///
 ///   ONDJANGO_RATE_LIMIT_MAX_REQUESTS  0 turns the limiter off
 ///   ONDJANGO_RATE_LIMIT_WINDOW_SECS
+///   ONDJANGO_RATE_LIMIT_SHARED        `true`: the replicas share it, over DATABASE_URL
 ///   ONDJANGO_TRUST_FORWARDED_FOR      `true` ONLY behind one trusted proxy
 ///   ONDJANGO_SHUTDOWN_DRAIN_SECS      how long to serve after a stop signal
 fn settings(env) {
@@ -34,11 +37,14 @@ fn settings(env) {
         let n = unwrap_or(raw.to_int(), -1)
         return if n >= least { Ok(n) } else { Err("${name} must be a whole number, at least ${least}, not `${raw}`") }
     }
-    let trust = env("ONDJANGO_TRUST_FORWARDED_FOR")
-    if trust != nil && !["", "true", "false"].contains(trust) {
-        return Err("ONDJANGO_TRUST_FORWARDED_FOR must be `true` or `false`, not `${trust}`")
+    let flag = fn(name) {
+        let raw = env(name)
+        if raw != nil && !["", "true", "false"].contains(raw) {
+            return Err("${name} must be `true` or `false`, not `${raw}`")
+        }
+        return Ok(raw == "true")
     }
-    return Ok(Settings { max_requests: number("ONDJANGO_RATE_LIMIT_MAX_REQUESTS", base.max_requests, 0)?, window_secs: number("ONDJANGO_RATE_LIMIT_WINDOW_SECS", base.window_secs, 1)?, trust_forwarded_for: trust == "true", drain_secs: number("ONDJANGO_SHUTDOWN_DRAIN_SECS", base.drain_secs, 0)? })
+    return Ok(Settings { max_requests: number("ONDJANGO_RATE_LIMIT_MAX_REQUESTS", base.max_requests, 0)?, window_secs: number("ONDJANGO_RATE_LIMIT_WINDOW_SECS", base.window_secs, 1)?, trust_forwarded_for: flag("ONDJANGO_TRUST_FORWARDED_FOR")?, shared: flag("ONDJANGO_RATE_LIMIT_SHARED")?, drain_secs: number("ONDJANGO_SHUTDOWN_DRAIN_SECS", base.drain_secs, 0)? })
 }
 
 struct Edge {
@@ -68,6 +74,11 @@ fn edge(settings: Settings) {
 /// How long a check of the dependencies is good for, however often the probe is asked.
 fn check_ms() -> int {
     return 2000
+}
+
+/// Whole seconds, rounded up: coming back at once must not be too early.
+fn seconds(ms: int) -> int {
+    return (ms + 999) / 1000
 }
 
 impl Edge {
@@ -120,7 +131,15 @@ impl Edge {
         }
         // A clock set back must not stretch the wait beyond a window.
         let left = window - (now - seen[0])
-        return ((if left > window { window } else { left }) + 999) / 1000
+        return seconds(if left > window { window } else { left })
+    }
+    /// The replicas together have let `client` through as often as they may, for another
+    /// `left` milliseconds. From here on this one refuses it by itself, so a client that
+    /// insists costs the database nothing.
+    fn exhausted(self, client: string, left: int) -> int {
+        let now_of = self.clock
+        self.young[client] = [now_of() + left - self.settings.window_secs * 1000, self.settings.max_requests]
+        return seconds(left)
     }
     /// `(state, due)`. `due` asks the caller to check the dependencies and say what it
     /// found with `checked`, which answers with the state then; meanwhile the others get the last answer. A check that takes
@@ -150,7 +169,12 @@ impl Edge {
         match op {
             "admit" => {
                 let (tenant, remote, forwarded) = arg
-                return Ok(self.admit(self.client(tenant, remote, forwarded)))
+                let client = self.client(tenant, remote, forwarded)
+                return Ok((self.admit(client), client, self.settings.max_requests, self.settings.window_secs * 1000))
+            }
+            "exhausted" => {
+                let (client, left) = arg
+                return Ok(self.exhausted(client, left))
             }
             "readiness" => {
                 return Ok(self.readiness())

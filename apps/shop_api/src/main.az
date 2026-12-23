@@ -14,13 +14,13 @@ import context
 import os
 import time
 
-// These six must live here: `spawn` and `http.serve` only reach top-level functions
+// These seven must live here: `spawn` and `http.serve` only reach top-level functions
 // of the main program.
 fn on_request(req, inboxes) {
-    let (inbox, edge_inbox) = inboxes
+    let (inbox, edge_inbox, limits_inbox) = inboxes
     let store = ondjango_store.remote(inbox)
     let app = shop.compose(store, shop.tokens()).behind(ondjango_store.remote(edge_inbox), fn() => store.call("ping", nil))
-    return ondjango_http.handle(app, req)
+    return ondjango_http.handle(if limits_inbox == nil { app } else { app.sharing(ondjango_store.remote(limits_inbox)) }, req)
 }
 
 fn edge(inbox) {
@@ -29,6 +29,19 @@ fn edge(inbox) {
             ondjango_store.serve(ondjango_edge.edge(settings), inbox)
         }
         // `main` has checked them.
+        Err(why) => {
+            print(why)
+        }
+    }
+}
+
+/// The limit shared with the other replicas, over a connection of its own.
+fn limits(address, inbox) {
+    match ondjango_postgres.limiter(address) {
+        Ok(limiter) => {
+            ondjango_store.serve(limiter, inbox)
+        }
+        // `main` has checked the address.
         Err(why) => {
             print(why)
         }
@@ -61,8 +74,9 @@ fn database(address, inbox) {
     }
 }
 
-fn listen(addr, inbox, edge_inbox, serving, done, stores) {
-    done <- str(ondjango_http.listen(addr, on_request, (inbox, edge_inbox), serving))
+fn listen(addr, inboxes, serving, done, stores) {
+    let (inbox, _edge, _limits) = inboxes
+    done <- str(ondjango_http.listen(addr, on_request, inboxes, serving))
     for _i in 0..stores {
         ondjango_store.stop(inbox)
     }
@@ -87,9 +101,19 @@ fn main() {
     let done = chan(1)
     let edge_inbox = chan(1024)
     let serving = context.background()
+    let mut limits_inbox = nil
+    if settings.shared {
+        assert(address != nil, "ONDJANGO_RATE_LIMIT_SHARED needs DATABASE_URL")
+        ondjango_postgres.check_limiter(address)?
+        limits_inbox = chan(1024)
+        // Two connections keep up with the four of the store; more made no difference.
+        for _i in 0..2 {
+            spawn limits(address, limits_inbox)
+        }
+    }
     spawn edge(edge_inbox)
     spawn shutdown(context.with_signal(["INT", "TERM"]), serving, edge_inbox, settings.drain_secs)
-    spawn listen(setting("SHOP_API_ADDR", "127.0.0.1:8090"), inbox, edge_inbox, serving, done, stores)
+    spawn listen(setting("SHOP_API_ADDR", "127.0.0.1:8090"), (inbox, edge_inbox, limits_inbox), serving, done, stores)
     if os.env("SHOP_API_RELAY") != "off" {
         spawn relay(inbox)
     }

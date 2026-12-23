@@ -52,15 +52,15 @@ O Ondjango segue **uma** versão do Seiva e **uma** da Ayize, escritas em `versi
 | `pkgs/ondjango_http` | `seiva-http` e `#[seiva::controller]`: autenticação, permissões, validação, RFC 9457, cabeçalhos de segurança |
 | `pkgs/ondjango_openapi` | `seiva-openapi` |
 | `pkgs/ondjango_store` | `seiva-ports` e `seiva-events`: unidade de trabalho, outbox, inbox, relay, dead letters |
-| `pkgs/ondjango_edge` | de `seiva-http` e `seiva-server`: limitador de taxa por processo, prontidão e paragem |
-| `pkgs/ondjango_postgres` | `seiva-data-sqlx`: o mesmo store sobre PostgreSQL |
+| `pkgs/ondjango_edge` | de `seiva-http` e `seiva-server`: limitador de taxa, prontidão e paragem |
+| `pkgs/ondjango_postgres` | `seiva-data-sqlx`: o mesmo store sobre PostgreSQL; e o limite de pedidos partilhado entre réplicas (`seiva-ratelimit-redis`) |
 | `shop/inventory_*`, `shop/orders_*` | `examples/shop/{inventory,orders}`, um pacote por camada |
 | `apps/shop_api` | `apps/shop-api`, com o relay ligado |
 | `lint.az` | a regra de camadas do `seiva lint`, escrita em Ayize |
 | `adr.az` | confirma que o índice das decisões diz o mesmo que os ficheiros |
 | `versions.az` | confirma que todas as versões são as de `versions.env` |
 
-**Não portado:** limitador de taxa partilhado entre réplicas, `/docs` e consola de administração, gRPC, métricas e
+**Não portado:** `/docs` e consola de administração, gRPC, métricas e
 traces, CLI, os módulos `catalog`, `payments` e `notifications`, e os restantes crates.
 
 ## Correr
@@ -71,12 +71,14 @@ Precisa da [Ayize 0.53.0](https://github.com/angolardevops/ayize/releases/tag/v0
 cd apps/shop_api && ayize run      # http://127.0.0.1:8090, token: shop-token
 ```
 
-Assim, os dados ficam em memória. Para os guardar em PostgreSQL, aplica a migração uma vez e
+Assim, os dados ficam em memória. Para os guardar em PostgreSQL, aplica as migrações uma vez e
 indica a base de dados:
 
 ```sh
 export DATABASE_URL=postgres://user:password@localhost:5432/shop
-psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -1 -f pkgs/ondjango_postgres/migrations/0001_store.sql
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -1 \
+  -f pkgs/ondjango_postgres/migrations/0001_store.sql \
+  -f pkgs/ondjango_postgres/migrations/0002_rate_limits.sql
 cd apps/shop_api && ayize run
 ```
 
