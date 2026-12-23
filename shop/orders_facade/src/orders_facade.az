@@ -64,8 +64,8 @@ fn to_problem(error) {
 
 contract Orders {
     fn place(self, ctx, cmd)
-    fn get(self, id: string)
-    fn list_all(self)
+    fn get(self, ctx, id: string)
+    fn list_all(self, ctx)
 }
 
 fn descriptor() {
@@ -76,5 +76,5 @@ fn descriptor() {
 
 fn bind(service: Orders) {
     let mapped = fn(r) => match r { Ok(v) => { Ok(v) }, Err(e) => { Err(to_problem(e)) } }
-    return ondjango_contract.bind(descriptor(), {"place": fn(ctx, cmd) => mapped(service.place(ctx, cmd)), "get": fn(_ctx, id) => mapped(service.get(id)), "list": fn(_ctx, _cmd) => mapped(service.list_all())})
+    return ondjango_contract.bind(descriptor(), {"place": fn(ctx, cmd) => mapped(service.place(ctx, cmd)), "get": fn(ctx, id) => mapped(service.get(ctx, id)), "list": fn(ctx, _cmd) => mapped(service.list_all(ctx))})
 }

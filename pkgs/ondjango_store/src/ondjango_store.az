@@ -59,9 +59,9 @@ impl Memory {
             t["rev"] += 1
             t["rows"][key] = {"rev": t["rev"], "row": row}
         }
-        for (topic, data) in tx["events"] {
+        for (topic, tenant, data) in tx["events"] {
             self.position += 1
-            self.outbox.push({"position": self.position, "id": "evt-${self.position}", "topic": topic, "data": data})
+            self.outbox.push({"position": self.position, "id": "evt-${self.position}", "topic": topic, "tenant": tenant, "data": data})
         }
         return "ok"
     }
@@ -151,10 +151,22 @@ fn stop(inbox) {
 }
 
 // ── Unit of work ───────────────────────────────────────────────────────────
-/// Where a transaction runs. Built by `tenant` or, for data that belongs to no
-/// tenant, by an explicit `global_scope`.
+/// Whose rows a transaction reads and writes. Built by `tenant` or, for data that
+/// belongs to no tenant, by an explicit `global_scope`.
 struct Scope {
     tenant: any
+}
+
+impl Scope {
+    /// The stored name of table `name` in this scope. Each tenant has its own table, so
+    /// a repository that forgets to filter still cannot reach another tenant's rows. The
+    /// length keeps two (tenant, table) pairs from meeting in one name.
+    fn table(self, name: string) -> string {
+        if self.tenant == nil {
+            return "global:${name}"
+        }
+        return "tenant:${len(self.tenant)}:${self.tenant}:${name}"
+    }
 }
 
 /// Fails closed: a caller with no tenant gets an error, never the global scope.
@@ -171,40 +183,48 @@ fn global_scope() {
 
 struct Tx {
     store: any
+    scope: any
     reads: any
     writes: any
     events: any
 }
 
-fn begin(store: Store) {
-    return Tx { store: store, reads: [], writes: [], events: [] }
+fn begin(store: Store, scope: Scope) {
+    return Tx { store: store, scope: scope, reads: [], writes: [], events: [] }
 }
 
 impl Tx {
+    /// The same transaction seen from another scope: one commit, other rows.
+    fn within(self, scope: Scope) {
+        return Tx { store: self.store, scope: scope, reads: self.reads, writes: self.writes, events: self.events }
+    }
     /// The row under `key`, or nil. A transaction sees its own writes.
     fn get(self, name: string, key: string) {
+        let table = self.scope.table(name)
         for (n, k, row) in self.writes.reverse() {
-            if n == name && k == key {
+            if n == table && k == key {
                 return row
             }
         }
-        let (rev, row) = self.store.call("get", (name, key))
-        self.reads.push((name, key, rev))
+        let (rev, row) = self.store.call("get", (table, key))
+        self.reads.push((table, key, rev))
         return row
     }
-    /// Every committed row, in insertion order.
+    /// Every committed row of this scope, in insertion order.
     fn scan(self, name: string) {
-        let (rev, rows) = self.store.call("scan", name)
-        self.reads.push((name, nil, rev))
+        let table = self.scope.table(name)
+        let (rev, rows) = self.store.call("scan", table)
+        self.reads.push((table, nil, rev))
         return rows
     }
     fn put(self, name: string, key: string, row) {
-        self.writes.push((name, key, row))
+        self.writes.push((self.scope.table(name), key, row))
         return nil
     }
-    /// Queues an event; it reaches the outbox only if the transaction commits.
+    /// Queues an event; it reaches the outbox only if the transaction commits. It carries
+    /// the tenant, so a subscriber can work in the same one.
     fn publish(self, topic: string, data) {
-        self.events.push((topic, data))
+        self.events.push((topic, self.scope.tenant, data))
         return nil
     }
     fn commit(self) -> string {
@@ -225,15 +245,15 @@ fn unit_of_work(store: Store) {
 }
 
 impl UnitOfWork {
-    /// Runs `work(tx)` and commits when it returns `Ok`. On `Err` nothing is written.
-    /// A concurrent commit over a row this one read makes it run again.
-    fn transaction(self, _scope: Scope, work) {
+    /// Runs `work(tx)` in `scope` and commits when it returns `Ok`. On `Err` nothing is
+    /// written. A concurrent commit over a row this one read makes it run again.
+    fn transaction(self, scope: Scope, work) {
         for attempt in 0..self.attempts {
             // Many writers on one row: step back, longer each time, so that all finish.
             if attempt > 2 {
                 time.sleep(0.0005 * attempt)
             }
-            let tx = begin(self.store)
+            let tx = begin(self.store, scope)
             let result = work(tx)
             if is_err(result) {
                 return result
@@ -245,8 +265,8 @@ impl UnitOfWork {
         return Err("the transaction kept conflicting with concurrent writes")
     }
     /// A read outside a transaction.
-    fn read(self, work) {
-        return work(begin(self.store))
+    fn read(self, scope: Scope, work) {
+        return work(begin(self.store, scope))
     }
     fn new_id(self) -> string {
         return self.store.call("next_id", nil)
@@ -254,17 +274,17 @@ impl UnitOfWork {
 }
 
 /// A unit of work that joins an open transaction: how a subscriber runs a use case in
-/// the SAME transaction as its inbox entry.
+/// the SAME transaction as its inbox entry, each in its own scope.
 struct Joined {
     tx: any
 }
 
 impl Joined {
-    fn transaction(self, _scope: Scope, work) {
-        return work(self.tx)
+    fn transaction(self, scope: Scope, work) {
+        return work(self.tx.within(scope))
     }
-    fn read(self, work) {
-        return work(self.tx)
+    fn read(self, scope: Scope, work) {
+        return work(self.tx.within(scope))
     }
     fn new_id(self) -> string {
         return self.tx.store.call("next_id", nil)
@@ -282,7 +302,8 @@ struct Subscriber {
     handle: any
 }
 
-/// `handle` is `fn(uow, event) -> Result`; `uow` joins the delivery's transaction.
+/// `handle` is `fn(uow, event) -> Result`; `uow` joins the delivery's transaction, and
+/// `event["tenant"]` is the publisher's tenant, or nil.
 fn subscriber(id: string, topic: string, handle) {
     return Subscriber { id: id, topic: topic, handle: handle }
 }

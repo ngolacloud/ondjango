@@ -18,4 +18,4 @@ Nada construído. Hoje os usos estão todos na raiz (`shop.az`, para o `inventor
 
 ## Consequências
 
-Só tem valor depois de o store respeitar o âmbito ([ADR 0005](0005-object-level-authorization-bola.md)).
+O store já respeita o âmbito ([ADR 0005](0005-object-level-authorization-bola.md)), por isso o âmbito global é o que resta para contornar o isolamento.

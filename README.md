@@ -14,9 +14,8 @@ extensão OpenAPI `x-seiva-requires`: um cliente do Seiva funciona sem mudar nad
 O juiz é o Seiva em Rust: os dois serviços recebem os mesmos pedidos e têm de responder o
 mesmo.
 
-> **Ainda não serve para produção.** Os dados ficam na memória, e **um inquilino consegue ler as
-> encomendas de outro** ([ADR 0005](docs/adr/0005-object-level-authorization-bola.md)). O `shop_api`
-> é um exemplo, com um token escrito no código: não o exponhas na rede.
+> **Ainda não serve para produção.** Os dados ficam na memória e perdem-se ao reiniciar. O
+> `shop_api` é um exemplo, com um token escrito no código: não o exponhas na rede.
 
 As decisões estão em [`docs/adr`](docs/adr/README.md): uma por cada ADR do Seiva, mais as próprias.
 
@@ -29,7 +28,7 @@ As decisões estão em [`docs/adr`](docs/adr/README.md): uma por cada ADR do Sei
 | É correcta sob concorrência? | **Sim, no que se mediu.** 50 clientes, 300 unidades: exactamente 300 reservas e uma encomenda por chave, também com 8 núcleos no `main` |
 | Tem o desempenho do Rust e do Go? | **Não.** Nas rotas com lógica, 8 a 23 vezes menos pedidos/s na 0.53.0, e 2 a 6 vezes no `main` |
 | Tem o desempenho do Python? | **Na 0.53.0 não. No `main`, 0,6 a 1,4 vezes o Python**, conforme a rota e a ronda |
-| Está pronta para produção? | **Ainda não.** Do lado da Ayize, as três lacunas que bloqueavam têm correcção, por lançar. Do lado do Ondjango faltam o isolamento entre inquilinos, uma base de dados e o limitador de taxa |
+| Está pronta para produção? | **Ainda não.** Do lado da Ayize, as três lacunas que bloqueavam têm correcção, por lançar. Do lado do Ondjango faltam uma base de dados e o limitador de taxa |
 
 ## O que está portado
 
