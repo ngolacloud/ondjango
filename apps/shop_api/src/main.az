@@ -4,17 +4,45 @@
 // SHOP_API_RELAY  "off" leaves the outbox undelivered, as the Rust binary does
 // DATABASE_URL    keeps the data in PostgreSQL; without it, in memory
 // SHOP_API_DB_CONNECTIONS  how many connections to it (default 4)
+// ONDJANGO_…      the limiter and the shutdown: see `ondjango_edge.settings`
 import shop
 import ondjango_http
 import ondjango_store
 import ondjango_postgres
+import ondjango_edge
 import context
 import os
+import time
 
-// These four must live here: `spawn` and `http.serve` only reach top-level functions
+// These six must live here: `spawn` and `http.serve` only reach top-level functions
 // of the main program.
-fn on_request(req, inbox) {
-    return ondjango_http.handle(shop.compose(ondjango_store.remote(inbox), shop.tokens()), req)
+fn on_request(req, inboxes) {
+    let (inbox, edge_inbox) = inboxes
+    let store = ondjango_store.remote(inbox)
+    let app = shop.compose(store, shop.tokens()).behind(ondjango_store.remote(edge_inbox), fn() => store.call("ping", nil))
+    return ondjango_http.handle(app, req)
+}
+
+fn edge(inbox) {
+    match ondjango_edge.settings(os.env) {
+        Ok(settings) => {
+            ondjango_store.serve(ondjango_edge.edge(settings), inbox)
+        }
+        // `main` has checked them.
+        Err(why) => {
+            print(why)
+        }
+    }
+}
+
+/// On a signal: say "draining" at once, keep serving while the load balancer notices,
+/// and only then stop. A second signal ends the process.
+fn shutdown(signalled, serving, edge_inbox, drain_secs) {
+    for _never in signalled.done() {
+    }
+    let _ = ondjango_store.remote(edge_inbox).call("drain", nil)
+    time.sleep(drain_secs)
+    serving.cancel()
 }
 
 fn relay(inbox) {
@@ -33,8 +61,8 @@ fn database(address, inbox) {
     }
 }
 
-fn listen(addr, inbox, ctx, done, stores) {
-    done <- str(ondjango_http.listen(addr, on_request, inbox, ctx))
+fn listen(addr, inbox, edge_inbox, serving, done, stores) {
+    done <- str(ondjango_http.listen(addr, on_request, (inbox, edge_inbox), serving))
     for _i in 0..stores {
         ondjango_store.stop(inbox)
     }
@@ -47,6 +75,7 @@ fn setting(name: string, default: string) -> string {
 
 fn main() {
     shop.compose(ondjango_store.memory(), {}).build_all()?
+    let settings = ondjango_edge.settings(os.env)?
     let address = os.env("DATABASE_URL")
     let mut stores = 1
     if address != nil {
@@ -56,8 +85,11 @@ fn main() {
     }
     let inbox = chan(1024)
     let done = chan(1)
-    let ctx = context.with_signal(["INT", "TERM"])
-    spawn listen(setting("SHOP_API_ADDR", "127.0.0.1:8090"), inbox, ctx, done, stores)
+    let edge_inbox = chan(1024)
+    let serving = context.background()
+    spawn edge(edge_inbox)
+    spawn shutdown(context.with_signal(["INT", "TERM"]), serving, edge_inbox, settings.drain_secs)
+    spawn listen(setting("SHOP_API_ADDR", "127.0.0.1:8090"), inbox, edge_inbox, serving, done, stores)
     if os.env("SHOP_API_RELAY") != "off" {
         spawn relay(inbox)
     }

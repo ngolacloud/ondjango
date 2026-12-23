@@ -14,7 +14,7 @@ extensão OpenAPI `x-seiva-requires`: um cliente do Seiva funciona sem mudar nad
 O juiz é o Seiva em Rust: os dois serviços recebem os mesmos pedidos e têm de responder o
 mesmo.
 
-> **Ainda não serve para produção.** Não limita a taxa de pedidos, e um erro de execução num
+> **Ainda não serve para produção.** Não tem métricas, e um erro de execução num
 > subscritor pára a entrega de eventos ([ADR 0106](docs/adr/0106-contain-subscriber-errors.md)). O
 > `shop_api` é um exemplo, com um token escrito no código: não o exponhas na rede.
 
@@ -38,11 +38,11 @@ O Ondjango segue **uma** versão do Seiva e **uma** da Ayize, escritas em `versi
 | Pergunta | Resposta |
 |---|---|
 | Consegue exprimir a arquitectura do Seiva? | **Sim.** Cinco camadas, contrato único, outbox, coreografia por eventos |
-| Dá as mesmas respostas que o Rust? | **Quase.** 43 de 52 verificações idênticas, incluindo o `openapi.json` (só mudam o nome e a versão do serviço); 9 diferenças, todas declaradas |
+| Dá as mesmas respostas que o Rust? | **Quase.** 44 de 53 verificações idênticas, incluindo o `openapi.json` (só mudam o nome e a versão do serviço); 9 diferenças, todas declaradas |
 | É correcta sob concorrência? | **Sim, no que se mediu.** 50 clientes, 300 unidades: exactamente 300 reservas e uma encomenda por chave, também com 8 núcleos no `main` |
 | Tem o desempenho do Rust e do Go? | **Não.** Nas rotas com lógica, 8 a 23 vezes menos pedidos/s na 0.53.0, e 2 a 6 vezes no `main` |
 | Tem o desempenho do Python? | **Na 0.53.0 não. No `main`, 0,6 a 1,4 vezes o Python**, conforme a rota e a ronda |
-| Está pronta para produção? | **Ainda não.** Do lado da Ayize, as três lacunas que bloqueavam têm correcção, por lançar. Do lado do Ondjango faltam o limitador de taxa e métricas |
+| Está pronta para produção? | **Ainda não.** Do lado da Ayize, as três lacunas que bloqueavam têm correcção, por lançar. Do lado do Ondjango faltam métricas |
 
 ## O que está portado
 
@@ -52,6 +52,7 @@ O Ondjango segue **uma** versão do Seiva e **uma** da Ayize, escritas em `versi
 | `pkgs/ondjango_http` | `seiva-http` e `#[seiva::controller]`: autenticação, permissões, validação, RFC 9457, cabeçalhos de segurança |
 | `pkgs/ondjango_openapi` | `seiva-openapi` |
 | `pkgs/ondjango_store` | `seiva-ports` e `seiva-events`: unidade de trabalho, outbox, inbox, relay, dead letters |
+| `pkgs/ondjango_edge` | de `seiva-http` e `seiva-server`: limitador de taxa por processo, prontidão e paragem |
 | `pkgs/ondjango_postgres` | `seiva-data-sqlx`: o mesmo store sobre PostgreSQL |
 | `shop/inventory_*`, `shop/orders_*` | `examples/shop/{inventory,orders}`, um pacote por camada |
 | `apps/shop_api` | `apps/shop-api`, com o relay ligado |
@@ -59,7 +60,7 @@ O Ondjango segue **uma** versão do Seiva e **uma** da Ayize, escritas em `versi
 | `adr.az` | confirma que o índice das decisões diz o mesmo que os ficheiros |
 | `versions.az` | confirma que todas as versões são as de `versions.env` |
 
-**Não portado:** limitador de taxa, `/docs` e consola de administração, gRPC, métricas e
+**Não portado:** limitador de taxa partilhado entre réplicas, `/docs` e consola de administração, gRPC, métricas e
 traces, CLI, os módulos `catalog`, `payments` e `notifications`, e os restantes crates.
 
 ## Correr

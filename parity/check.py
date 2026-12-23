@@ -184,7 +184,26 @@ def main():
             if want.get(key) != got.get(key):
                 print(f"        {key}: {want.get(key)} != {got.get(key)}")
 
-    total = len(CASES) + 1
+    # The limiter, last, because it uses the budget up. Both have seen the same requests,
+    # so both must refuse the same one, in the same words.
+    def exhaust(base, ids):
+        for n in range(1, 1000):
+            status, headers, body = call(base, "GET", "/v1/orders", AUTH, None)
+            if status != 200:
+                return {"request": n, "status": status, **{h: headers.get(h) for h in HEADERS},
+                        "waits": 0 < int(headers.get("retry-after", 0)) <= 60, "body": ids.clean(body),
+                        "anonymous": call(base, "GET", "/v1/orders", {}, None)[0],
+                        "probe": call(base, "GET", "/health/ready", {}, None)[0]}
+        return {"request": "never refused"}
+
+    want, got = exhaust(rust, a_ids), exhaust(ayize, b_ids)
+    if want == got and want["status"] == 429:
+        print(f"ok    rate limit (both refuse request {want['request']})")
+    else:
+        failed += 1
+        print(f"FAIL  rate limit\n          rust : {want}\n          ayize: {got}")
+
+    total = len(CASES) + 2
     print(f"\n{total} checks: {total - failed - known} identical, {known} known differences, {failed} failed")
     sys.exit(1 if failed else 0)
 

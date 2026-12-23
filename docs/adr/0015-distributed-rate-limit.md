@@ -10,11 +10,11 @@ Com N réplicas, um limitador por processo deixa passar N vezes o limite.
 
 ## Decisão
 
-Primeiro constrói-se o limitador por processo, na tarefa dona do estado ([ADR 0101](0101-state-lives-in-one-task.md)). Depois, um `contract RateLimitStore` com `check(key, limit, window)`, que tem de contar e expirar num só passo. Se o store partilhado falhar, o pedido passa.
+Por cima do limitador por processo ([ADR 0012](0012-cloud-native-health-and-limits.md)), um `contract RateLimitStore` com `check(key, limit, window)`, que tem de contar e expirar num só passo. Se o store partilhado falhar, o pedido passa.
 
 ## Estado da implementação
 
-Nada construído, nem o limitador por processo.
+Nada construído. O limitador por processo existe.
 
 ## Consequências
 

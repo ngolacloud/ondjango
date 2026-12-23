@@ -6,7 +6,8 @@
 40 clients place 200 orders, repeating each one until it is accepted. Meanwhile one
 replica is killed without warning and every database connection is cut, twice. Then:
 one order per Idempotency-Key, each one reserved once, and all of it still there after a
-restart. Takes about 40 s: the events the dead replica had taken wait for their lease.
+restart. A replica whose database is gone must say so and recover by itself. Takes about
+45 s: the events the dead replica had taken wait for their lease.
 """
 import concurrent.futures as futures
 import json
@@ -16,6 +17,7 @@ import subprocess
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 AYIZE = sys.argv[1] if len(sys.argv) > 1 else "ayize"
@@ -26,7 +28,9 @@ ORDERS, STOCK = 200, 1000
 
 
 def start(port):
-    env = {**os.environ, "SHOP_API_ADDR": f"127.0.0.1:{port}"}
+    # Every client here has the same address, so they would share one budget.
+    env = {"ONDJANGO_RATE_LIMIT_MAX_REQUESTS": "0", "ONDJANGO_SHUTDOWN_DRAIN_SECS": "1",
+           **os.environ, "SHOP_API_ADDR": f"127.0.0.1:{port}"}
     log = open(os.path.join(os.environ.get("TMPDIR", "/tmp"), f"ondjango-e2e-{port}.log"), "a")
     child = subprocess.Popen([AYIZE, "run"], cwd=HERE, env=env, stdout=log, stderr=log)
     for _ in range(200):
@@ -53,8 +57,8 @@ def call(port, method, path, body=None, key=None):
         return 0, None
 
 
-def psql(sql):
-    return subprocess.run(["psql", URL, "-Atqc", sql], check=True, capture_output=True, text=True).stdout.strip()
+def psql(sql, url=URL):
+    return subprocess.run(["psql", url, "-Atqc", sql], check=True, capture_output=True, text=True).stdout.strip()
 
 
 def place(i):
@@ -70,6 +74,27 @@ def place(i):
         failures += 1
         time.sleep(0.05)
     sys.exit(f"order {i} was never accepted")
+
+
+def reaches(status, path="/health/ready"):
+    deadline = time.time() + 15
+    while call(PORTS[0], "GET", path)[0] != status:
+        assert time.time() < deadline, f"{path} never answered {status}"
+        time.sleep(0.1)
+
+
+def lose_the_database():
+    parts = urllib.parse.urlsplit(URL)
+    name, admin = parts.path[1:], parts._replace(path="/postgres").geturl()
+    psql(f'ALTER DATABASE "{name}" ALLOW_CONNECTIONS false', admin)
+    try:
+        psql(f"SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity WHERE datname = '{name}'", admin)
+        reaches(503)
+        assert call(PORTS[0], "GET", "/health/live")[0] == 200, "alive without a database"
+    finally:
+        psql(f'ALTER DATABASE "{name}" ALLOW_CONNECTIONS true', admin)
+    reaches(200)
+    print("database lost: not ready, still alive, and ready again when it came back")
 
 
 def available():
@@ -109,8 +134,12 @@ try:
     assert psql("SELECT count(*) FROM ondjango.dead_letters") == "0", "dead letters"
     assert available() == want, f"stock {available()}, expected {want}"
 
+    lose_the_database()
+    assert available() == want, "the stock outlived the loss of the database"
+
     for child in children:
         child.terminate()
+    reaches(503)
     codes = [child.wait(timeout=20) for child in children]
     assert codes == [0, 0], f"a clean stop, not {codes}"
     children = [start(p) for p in PORTS]

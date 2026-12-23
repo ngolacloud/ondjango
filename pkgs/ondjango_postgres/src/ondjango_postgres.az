@@ -195,6 +195,10 @@ impl Postgres {
                 }
                 return Ok(out)
             }
+            "ping" => {
+                self.ask_again("SELECT 1", [])?
+                return Ok(nil)
+            }
             _ => {
                 return Err("unknown operation `${op}`")
             }

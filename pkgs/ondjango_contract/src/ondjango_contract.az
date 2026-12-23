@@ -62,6 +62,10 @@ fn unprocessable(detail: string) {
     return problem(422, "Unprocessable Entity", "urn:seiva:unprocessable-entity", detail)
 }
 
+fn too_many_requests(detail: string) {
+    return problem(429, "Too Many Requests", "urn:seiva:rate-limit-exceeded", detail)
+}
+
 fn internal() {
     return problem(500, "Internal Server Error", "urn:seiva:internal", "an internal error occurred")
 }
