@@ -14,7 +14,7 @@ Se o adaptador PostgreSQL do [ADR 0030](0030-pluggable-data-layer.md) deixar cad
 
 ## Estado da implementação
 
-Nada construído. Decide-se depois do [ADR 0030](0030-pluggable-data-layer.md).
+O [ADR 0030](0030-pluggable-data-layer.md) está feito e os repositórios não mudaram uma linha: a condição verifica-se. Falta aprovar a decisão.
 
 ## Consequências
 

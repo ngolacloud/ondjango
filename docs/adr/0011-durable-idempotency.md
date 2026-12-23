@@ -17,8 +17,8 @@ Repetir um `POST` depois de um timeout não pode criar duas encomendas.
 
 ## Estado da implementação
 
-Construído e testado em `orders_interface`, com o store em memória. **Falta:** a durabilidade, que vem com o [ADR 0030](0030-pluggable-data-layer.md), e passar o código para um pacote comum, porque hoje só `orders` o tem.
+Construído e testado em `orders_interface`. É durável com PostgreSQL ([ADR 0030](0030-pluggable-data-layer.md)), e vale entre réplicas. **Falta** passar o código para um pacote comum, porque hoje só `orders` o tem, e apagar os registos expirados.
 
 ## Consequências
 
-Em concorrência, a transacção optimista ([ADR 0102](0102-optimistic-transactions.md)) garante um só efeito. Perde-se tudo ao reiniciar.
+Em concorrência, a transacção optimista ([ADR 0102](0102-optimistic-transactions.md)) garante um só efeito. Com o store em memória, perde-se tudo ao reiniciar.

@@ -1,5 +1,5 @@
 // ondjango_store — the data port, the unit of work, the transactional outbox and its
-// relay, over an in-memory adapter.
+// relay, with an in-memory adapter. `ondjango_postgres` has the one that keeps data.
 //
 // WHY AN ACTOR. `http.serve` runs each connection in its own task with its own
 // environment, and only data crosses a channel. Shared state therefore lives in ONE
@@ -13,7 +13,8 @@
 import time
 import log
 
-/// A port to the store: `call(op, arg)`.
+/// A port to the store: `call(op, arg)` is `Ok(answer)`, or `Err(why)` when the store
+/// cannot answer. The memory one always can.
 contract Store {
     fn call(self, op: string, arg)
 }
@@ -72,6 +73,9 @@ impl Memory {
         return str(self.last_id)
     }
     fn call(self, op: string, arg) {
+        return Ok(self.answer(op, arg))
+    }
+    fn answer(self, op: string, arg) {
         match op {
             "get" => {
                 let (name, key) = arg
@@ -117,14 +121,15 @@ impl Memory {
     }
 }
 
-/// Runs the owner loop until a `stop`. Call it from `main`: `spawn` only reaches the
-/// functions of the main program.
+/// Answers `inbox` until a `stop`. Call it from `main`: `spawn` only reaches the
+/// functions of the main program. Over a database, several of these may share an inbox.
 fn serve(store: Store, inbox) {
     for (op, arg, reply) in inbox {
         if op == "stop" {
             return nil
         }
-        reply <- store.call(op, arg)
+        // A Result cannot cross a channel; a pair can.
+        reply <- match store.call(op, arg) { Ok(v) => { (v, nil) }, Err(why) => { (nil, why) } }
     }
     return nil
 }
@@ -138,7 +143,8 @@ impl Remote {
     fn call(self, op: string, arg) {
         let reply = chan(1)
         self.inbox <- (op, arg, reply)
-        return <- reply
+        let (value, why) = <- reply
+        return if why == nil { Ok(value) } else { Err(why) }
     }
 }
 
@@ -148,6 +154,49 @@ fn remote(inbox) {
 
 fn stop(inbox) {
     inbox <- ("stop", nil, nil)
+}
+
+/// The answer, or a runtime error. A store that cannot answer is not an outcome of the
+/// use case, which would report it as one of its own errors: it ends the request with a
+/// 500, and the reason goes to the log only.
+fn answered(result) {
+    match result {
+        Ok(value) => {
+            return value
+        }
+        Err(why) => {
+            assert(false, "the store did not answer: ${why}")
+        }
+    }
+}
+
+/// A store for the relay, which must outlive an outage: it asks until it gets an answer.
+/// Repeating a commit is safe HERE because the inbox entry travels in it: if the first
+/// one was applied, the second finds the entry and conflicts.
+struct Patient {
+    store: any
+}
+
+fn patient(store: Store) {
+    return Patient { store: store }
+}
+
+impl Patient {
+    fn call(self, op: string, arg) {
+        let mut wait = 0.1
+        while true {
+            match self.store.call(op, arg) {
+                Ok(value) => {
+                    return Ok(value)
+                }
+                Err(why) => {
+                    log.error("relay: the store did not answer; trying again", [("op", op), ("reason", why)])
+                    time.sleep(wait)
+                    wait = if wait < 2.0 { wait * 2.0 } else { wait }
+                }
+            }
+        }
+    }
 }
 
 // ── Unit of work ───────────────────────────────────────────────────────────
@@ -206,14 +255,14 @@ impl Tx {
                 return row
             }
         }
-        let (rev, row) = self.store.call("get", (table, key))
+        let (rev, row) = answered(self.store.call("get", (table, key)))
         self.reads.push((table, key, rev))
         return row
     }
     /// Every committed row of this scope, in insertion order.
     fn scan(self, name: string) {
         let table = self.scope.table(name)
-        let (rev, rows) = self.store.call("scan", table)
+        let (rev, rows) = answered(self.store.call("scan", table))
         self.reads.push((table, nil, rev))
         return rows
     }
@@ -231,17 +280,18 @@ impl Tx {
         if len(self.writes) == 0 && len(self.events) == 0 {
             return "ok"
         }
-        return self.store.call("commit", {"reads": self.reads, "writes": self.writes, "events": self.events})
+        return answered(self.store.call("commit", {"reads": self.reads, "writes": self.writes, "events": self.events}))
     }
 }
 
 struct UnitOfWork {
     store: any
     attempts: int
+    refusals: string
 }
 
 fn unit_of_work(store: Store) {
-    return UnitOfWork { store: store, attempts: 50 }
+    return UnitOfWork { store: store, attempts: 50, refusals: "raise" }
 }
 
 impl UnitOfWork {
@@ -258,8 +308,15 @@ impl UnitOfWork {
             if is_err(result) {
                 return result
             }
-            if tx.commit() == "ok" {
+            let verdict = tx.commit()
+            if verdict == "ok" {
                 return result
+            }
+            if verdict != "conflict" {
+                // The store says these rows can never be written. A request ends with a
+                // 500; a delivery fails, and so reaches the dead letters.
+                assert(self.refusals == "return", verdict)
+                return Err(verdict)
             }
         }
         return Err("the transaction kept conflicting with concurrent writes")
@@ -269,7 +326,7 @@ impl UnitOfWork {
         return work(begin(self.store, scope))
     }
     fn new_id(self) -> string {
-        return self.store.call("next_id", nil)
+        return answered(self.store.call("next_id", nil))
     }
 }
 
@@ -287,7 +344,7 @@ impl Joined {
         return work(self.tx.within(scope))
     }
     fn new_id(self) -> string {
-        return self.tx.store.call("next_id", nil)
+        return answered(self.tx.store.call("next_id", nil))
     }
 }
 
@@ -310,7 +367,7 @@ fn subscriber(id: string, topic: string, handle) {
 
 fn deliver(store: Store, sub, event) {
     let handle = sub.handle
-    return unit_of_work(store).transaction(global_scope(), fn(tx) {
+    return UnitOfWork { store: store, attempts: 50, refusals: "return" }.transaction(global_scope(), fn(tx) {
     let key = "${sub.id}:${event["id"]}"
     if tx.get("ondjango_inbox", key) != nil {
         return Ok("duplicate")
@@ -328,7 +385,7 @@ fn deliver(store: Store, sub, event) {
 /// letters after `attempts`, so it does not hold up the ones behind it. The inbox
 /// entry commits with the effect, so a redelivery has none.
 fn drain(store: Store, subscribers, attempts: int, backoff_secs: float) -> int {
-    let batch = store.call("outbox", 100)
+    let batch = answered(store.call("outbox", 100))
     for event in batch {
         let mut reason = nil
         for sub in subscribers.filter(fn(s) => s.topic == event["topic"]) {
@@ -348,15 +405,16 @@ fn drain(store: Store, subscribers, attempts: int, backoff_secs: float) -> int {
                 }
             }
         }
-        store.call("settle", (event["position"], reason))
+        answered(store.call("settle", (event["position"], reason)))
     }
     return len(batch)
 }
 
 /// Drains for ever, sleeping `idle_secs` when there is nothing to do.
 fn run_relay(store: Store, subscribers, idle_secs: float) {
+    let steady = patient(store)
     while true {
-        if drain(store, subscribers, 3, 0.05) == 0 {
+        if drain(steady, subscribers, 3, 0.05) == 0 {
             time.sleep(idle_secs)
         }
     }

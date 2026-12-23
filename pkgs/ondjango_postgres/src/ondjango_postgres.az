@@ -1,0 +1,217 @@
+// ondjango_postgres — the store of `ondjango_store` over PostgreSQL.
+//
+// ONE CONNECTION PER TASK. `ondjango_store.serve` runs over one of these. Several tasks
+// serving the same inbox are the connection pool: whichever is free takes the next
+// message. Nothing is kept here between messages, so replicas of the service share the
+// database without knowing of each other.
+//
+// ONE COMMIT, ONE CALL. `ondjango.commit` (see migrations/) checks the revisions and
+// writes in a single statement. No transaction stays open while module code runs.
+import sql
+import json
+import time
+import encoding
+
+/// How long a relay has to settle an event before another replica may take it.
+fn lease_secs() -> int {
+    return 30
+}
+
+struct Postgres {
+    options: any
+    conn: any
+    used: int
+}
+
+/// The options in a `postgres://user:password@host:port/database?sslmode=…` address,
+/// with the parts percent-decoded. The timeouts are set here because `sql.postgres`
+/// applies none to an address, and a dead network would hold a connection for ever.
+fn options(address: string) {
+    let refused = Err("DATABASE_URL must look like postgres://user:password@host:port/database")
+    let scheme = address.split("://")
+    if len(scheme) != 2 || !["postgres", "postgresql"].contains(scheme[0]) {
+        return refused
+    }
+    let query = scheme[1].split("?")
+    let path = query[0].split("/")
+    let place = path[0].split("@")
+    if len(path) != 2 || len(place) != 2 || path[1] == "" {
+        return refused
+    }
+    let user = place[0].split(":")
+    let host = place[1].split(":")
+    if len(user) > 2 || len(host) > 2 || user[0] == "" || host[0] == "" {
+        return refused
+    }
+    let out = {"host": host[0], "port": 5432, "user": encoding.url_decode(user[0])?, "database": encoding.url_decode(path[1])?, "connect_timeout_ms": 5000, "read_timeout_ms": 10000}
+    if len(host) == 2 {
+        match host[1].to_int() {
+            Ok(n) => {
+                out["port"] = n
+            }
+            Err(_) => {
+                return refused
+            }
+        }
+    }
+    if len(user) == 2 {
+        out["password"] = encoding.url_decode(user[1])?
+    }
+    if len(query) == 2 {
+        for pair in query[1].split("&") {
+            // Refused, not ignored: a mistyped `sslmode` would leave the line in clear.
+            if !pair.starts_with("sslmode=") {
+                return Err("DATABASE_URL: only `sslmode` is supported after the `?`")
+            }
+            out["sslmode"] = pair.replace("sslmode=", "")
+        }
+    }
+    return Ok(out)
+}
+
+/// A store over the database at `address`. It connects on first use, and again after a
+/// failure.
+fn store(address: string) {
+    return Ok(Postgres { options: options(address)?, conn: nil, used: 0 })
+}
+
+/// Whether the service can start: the database answers and has the migration. A service
+/// that was given a database never falls back to memory.
+fn check(address: string) {
+    let db = store(address)?
+    let found = db.ask("SELECT to_regprocedure('ondjango.commit(json,json,json)') IS NOT NULL", [])?
+    if !found[0][0] {
+        return Err("the database has no ondjango schema: apply pkgs/ondjango_postgres/migrations")
+    }
+    return Ok(nil)
+}
+
+/// Whether PostgreSQL answered and said no, as opposed to not being able to answer now.
+/// Classes 40, 53, 55 and 57 are the ones that pass: a deadlock, no room, a lock not
+/// had in time, a shutdown.
+fn is_refusal(why: string) -> bool {
+    if !why.contains("Postgres ERROR [") {
+        return false
+    }
+    let class = why.split("Postgres ERROR [")[1].slice(0, 2)
+    return !["40", "53", "55", "57"].contains(class)
+}
+
+impl Postgres {
+    fn close(self) {
+        if self.conn != nil {
+            self.conn.close()
+            self.conn = nil
+        }
+        return nil
+    }
+    /// An open connection. One idle for over a second is tried first, so that a restart
+    /// of the database costs no request its commit.
+    fn connected(self) {
+        if self.conn != nil && time.unix_millis() - self.used > 1000 && is_err(self.conn.rows("SELECT 1")) {
+            self.close()
+        }
+        if self.conn == nil {
+            let conn = sql.postgres(self.options)?
+            // Shorter than the read timeout: PostgreSQL gives up before we hang up.
+            conn.exec("SET statement_timeout = '8s'; SET lock_timeout = '5s'; SET default_transaction_isolation = 'read committed'")?
+            self.conn = conn
+        }
+        return Ok(self.conn)
+    }
+    fn ask(self, statement: string, params) {
+        let result = match self.connected() { Ok(conn) => { conn.rows(statement, params) }, Err(e) => { Err(e) } }
+        self.used = time.unix_millis()
+        match result {
+            Ok(_) => {
+            }
+            Err(why) => {
+                // After a refusal the connection is still good. After anything else its
+                // state is unknown, and a late answer must not reach the next question.
+                if !is_refusal(why) {
+                    self.close()
+                }
+            }
+        }
+        return result
+    }
+    /// For what may safely run twice.
+    fn ask_again(self, statement: string, params) {
+        let first = self.ask(statement, params)
+        match first {
+            Ok(_) => {
+            }
+            Err(why) => {
+                if !is_refusal(why) {
+                    return self.ask(statement, params)
+                }
+            }
+        }
+        return first
+    }
+    fn commit(self, tx) {
+        // Rows travel as text inside the JSON, so that `->>` never has to decode theirs:
+        // PostgreSQL cannot hold the `\u0000` a caller may send.
+        let writes = tx["writes"].map(fn(w) => [w[0], w[1], json.to_string(w[2])])
+        let events = tx["events"].map(fn(e) => [e[0], e[1], json.to_string(e[2])])
+        // Never repeated here: when the answer is lost, so is whether it was applied.
+        let answer = self.ask("SELECT ondjango.commit($1::json, $2::json, $3::json)", [json.to_string(tx["reads"]), json.to_string(writes), json.to_string(events)])
+        return match answer { Ok(rows) => { Ok(rows[0][0]) }, Err(why) => { if why.contains("Postgres ERROR [40") { Ok("conflict") } else if is_refusal(why) { Ok("refused: ${why}") } else { Err(why) } } }
+    }
+    fn call(self, op: string, arg) {
+        match op {
+            "get" => {
+                let (name, key) = arg
+                let rows = self.ask_again("SELECT rev, row::text FROM ondjango.rows WHERE tbl = $1 AND key = $2", [name, key])?
+                if len(rows) == 0 {
+                    return Ok((0, nil))
+                }
+                return Ok((rows[0][0], json.parse(rows[0][1])?))
+            }
+            "scan" => {
+                // One statement, so the revision and the rows are of the same moment.
+                let rows = self.ask_again("SELECT coalesce((SELECT rev FROM ondjango.tables WHERE name = $1), 0), coalesce((SELECT json_agg(row ORDER BY seq) FROM ondjango.rows WHERE tbl = $1), '[]')::text", [arg])?
+                return Ok((rows[0][0], json.parse(rows[0][1])?))
+            }
+            "commit" => {
+                return self.commit(arg)
+            }
+            "next_id" => {
+                return Ok(str(self.ask_again("SELECT nextval('ondjango.ids')", [])?[0][0]))
+            }
+            "outbox" => {
+                return self.lease(arg)
+            }
+            "settle" => {
+                let (position, reason) = arg
+                self.ask_again("WITH gone AS (DELETE FROM ondjango.outbox WHERE position = $1::bigint RETURNING position, topic, tenant, data) INSERT INTO ondjango.dead_letters (position, topic, tenant, data, reason) SELECT position, topic, tenant, data, $2::text FROM gone WHERE $2::text IS NOT NULL", [position, reason])?
+                return Ok(nil)
+            }
+            "dead_letters" => {
+                let rows = self.ask_again("SELECT position, topic, tenant, data::text, reason FROM ondjango.dead_letters ORDER BY position", [])?
+                let out = []
+                for r in rows {
+                    out.push({"event": event_of(r)?, "reason": r[4]})
+                }
+                return Ok(out)
+            }
+            _ => {
+                return Err("unknown operation `${op}`")
+            }
+        }
+    }
+    /// The next events, in order, leased so that another replica does not take them too.
+    /// If this one dies, they are free again when the lease ends.
+    fn lease(self, limit: int) {
+        let rows = self.ask_again("WITH next AS (SELECT position FROM ondjango.outbox WHERE leased_until < now() ORDER BY position LIMIT $1::bigint FOR UPDATE SKIP LOCKED), leased AS (UPDATE ondjango.outbox o SET leased_until = now() + make_interval(secs => $2::int) FROM next WHERE o.position = next.position RETURNING o.position, o.topic, o.tenant, o.data::text AS data) SELECT position, topic, tenant, data FROM leased ORDER BY position", [limit, lease_secs()])?
+        let out = []
+        for r in rows {
+            out.push(event_of(r)?)
+        }
+        return Ok(out)
+    }
+}
+
+fn event_of(r) {
+    return Ok({"position": r[0], "id": "evt-${r[0]}", "topic": r[1], "tenant": r[2], "data": json.parse(r[3])?})
+}

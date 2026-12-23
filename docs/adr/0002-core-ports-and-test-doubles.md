@@ -12,7 +12,7 @@ Um caso de uso tem de se escrever e testar sem servidor nem base de dados. No Se
 
 - As portas são `contract` da Ayize, que são estruturais. Cada módulo declara só os métodos que usa, na sua camada `application`, e não importa um pacote de portas.
 - A transacção é por âmbito: `uow.transaction(scope, fn(tx) => …)`. Não há `begin`/`commit` nas mãos do módulo.
-- O store em memória é o duplo de teste **e** o adaptador actual. Não há uma segunda implementação só para testes.
+- O store em memória é o duplo de teste **e** um dos dois adaptadores. Não há uma segunda implementação só para testes.
 - Um erro de porta é um `Err(texto)`; a facade dá-lhe o tipo que decide o código HTTP.
 
 ## Estado da implementação

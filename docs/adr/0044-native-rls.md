@@ -14,7 +14,7 @@ Segunda linha de defesa no adaptador PostgreSQL: cada transacção define o inqu
 
 ## Estado da implementação
 
-Nada construído. Depende do [ADR 0030](0030-pluggable-data-layer.md).
+Nada construído. O [ADR 0030](0030-pluggable-data-layer.md) já existe, mas guarda o inquilino dentro do nome da tabela: o RLS precisa dele numa coluna própria.
 
 ## Consequências
 
