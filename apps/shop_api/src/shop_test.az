@@ -89,6 +89,43 @@ fn test_a_mount_that_disagrees_with_its_facade_fails_at_boot() {
 }
 
 // ── guard and tenancy ──
+/// A service with one method, `ping`, that declares `requires`.
+fn pinging(requires) {
+    let ping = ondjango_contract.method("ping", requires, nil, ondjango_contract.t_string(), nil)
+    let build = fn() => ondjango_contract.bind(ondjango_contract.facade("Probe", "v1", [ping]), {"ping": fn(_ctx, _cmd) => Ok("pong")})
+    return ondjango_http.app("t", "1", [ondjango_http.mount("v1", "Probe", build)], shop.tokens())
+}
+
+fn ping(app, headers) {
+    return ondjango_http.handle(app, {"method": "POST", "path": "/v1/probes/ping", "body": nil, "headers": headers})
+}
+
+fn test_a_method_without_a_permission_stops_the_boot() {
+    for blank in ["", " "] {
+        match pinging(blank).build_all() {
+            Ok(_) => {
+                assert(false, "a blank permission must not be a public route")
+            }
+            Err(why) => {
+                assert(why.contains("ping") && why.contains("public()"), "says which method and the way out: ${why}")
+            }
+        }
+    }
+    assert(is_err(ondjango_contract.require_permission(ondjango_contract.anonymous(), "")), "nor does the guard let one through")
+}
+
+fn test_a_public_route_is_declared_and_documented_as_such() {
+    let app = pinging(ondjango_contract.public())
+    assert(is_ok(app.build_all()), "boots")
+    assert(ping(app, {})["status"] == 200, "no credential needed")
+    assert(ping(app, {"authorization": "Bearer nope"})["status"] == 401, "a bad one is still refused")
+    let doc = ondjango_http.handle(app, {"method": "GET", "path": "/openapi.json", "body": nil, "headers": {}})["body"]
+    let op = doc["paths"]["/v1/probes/ping"]["post"]
+    assert(!("security" in op) && !("x-seiva-requires" in op) && !("401" in op["responses"]), "the document asks for nothing")
+    assert(!("securitySchemes" in doc["components"]), "nor declares a scheme nobody uses")
+    assert(ping(pinging("probe.ping"), {})["status"] == 401, "a guarded one does ask")
+}
+
 fn test_permission_and_tenant_fail_closed() {
     let store = stocked(1)
     let known = {}

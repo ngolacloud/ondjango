@@ -130,8 +130,18 @@ fn valid_idempotency_key(raw) {
     return raw
 }
 
+/// What a method that anyone may call declares in place of a permission. The one way to
+/// open a route, so a search for `public()` lists them all.
+fn public() -> string {
+    return "<public>"
+}
+
+fn is_public(requires: string) -> bool {
+    return requires == public()
+}
+
 fn require_permission(principal, required: string) {
-    if required == "" || principal.has(required) {
+    if is_public(required) || principal.has(required) {
         return Ok(nil)
     }
     if principal.is_anonymous() {
@@ -366,7 +376,7 @@ struct Facade {
     methods: any
 }
 
-/// One contract method. `validate` is `fn(cmd) -> Result<nil, string>`, or nil.
+/// One contract method. `requires` is a permission, or `public()`. `validate` is `fn(cmd) -> Result<nil, string>`, or nil.
 fn method(name: string, requires: string, input, output, validate) {
     return Method { name: name, requires: requires, input: input, output: output, validate: validate }
 }
@@ -382,9 +392,14 @@ struct Bound {
 }
 
 /// Binds `handlers` (`name -> fn(ctx, cmd) -> Result<map, Problem>`) to `f`. A missing
-/// or an extra handler is an error at composition, the nearest thing here to the
-/// compile error the Rust trait gives.
+/// or an extra handler, or a method with no permission, is an error at composition, the
+/// nearest thing here to the compile error the Rust trait gives.
 fn bind(f, handlers) {
+    for m in f.methods {
+        if m.requires.trim() == "" {
+            return Err("facade ${f.name}: method `${m.name}` declares no permission; name one, or use `ondjango_contract.public()` to let anyone call it")
+        }
+    }
     let declared = f.methods.map(fn(m) => m.name)
     for name in declared {
         if !(name in handlers) {

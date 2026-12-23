@@ -6,8 +6,8 @@ passa a ser em Ayize. Os que começam em 0100 são do Ondjango. O 0023 e os 0051
 
 | Estado | Quer dizer | Quantos |
 |---|---|---|
-| Aceite, construído | decidido, e o código está cá | 11 |
-| Aceite, construído em parte | decidido; o ADR diz o que falta | 15 |
+| Aceite, construído | decidido, e o código está cá | 12 |
+| Aceite, construído em parte | decidido; o ADR diz o que falta | 14 |
 | Proposto | desenho por aprovar, sem código | 29 |
 | Bloqueado pela Ayize | falta algo na linguagem ou na stdlib; o ADR diz o quê | 7 |
 | Não se aplica | só faz sentido em Rust | 1 |
@@ -17,10 +17,9 @@ O estado descreve o código em 2026-12-23, com a Ayize 0.53.0. Quem muda o códi
 
 ## Por onde começar
 
-1. [ADR 0019](0019-fail-closed-authorization.md): recusar uma permissão vazia.
-2. [ADR 0106](0106-contain-subscriber-errors.md): conter os erros dos subscritores, assim que houver versão da Ayize.
-3. [ADR 0030](0030-pluggable-data-layer.md): PostgreSQL. Outros esperam por este.
-4. [ADR 0012](0012-cloud-native-health-and-limits.md): o limitador de taxa.
+1. [ADR 0106](0106-contain-subscriber-errors.md): conter os erros dos subscritores, assim que houver versão da Ayize.
+2. [ADR 0030](0030-pluggable-data-layer.md): PostgreSQL. Outros esperam por este.
+3. [ADR 0012](0012-cloud-native-health-and-limits.md): o limitador de taxa.
 
 O que mais desbloqueava, do lado da Ayize: assinaturas RS256 e ES256, cifra autenticada, Argon2, e
 respostas enviadas aos poucos no `http.serve`.
@@ -47,7 +46,7 @@ respostas enviadas aos poucos no `http.serve`.
 | [0016](0016-dxjs-admin-console.md) | Consola em dxjs | Proposto |
 | [0017](0017-pluggable-password-hashing.md) | Hash de palavras-passe | Bloqueado pela Ayize |
 | [0018](0018-wire-ids-as-strings.md) | Identificadores como texto | Aceite, construído |
-| [0019](0019-fail-closed-authorization.md) | Autorização que nega por omissão | Aceite, construído em parte |
+| [0019](0019-fail-closed-authorization.md) | Autorização que nega por omissão | Aceite, construído |
 | [0020](0020-command-bus-and-pipeline-behaviors.md) | Bus de comandos | Proposto |
 | [0021](0021-in-process-event-bus-and-choreography.md) | Eventos no processo e coreografia | Aceite, construído |
 | [0022](0022-seed-and-demo-data-as-csv.md) | Dados iniciais em CSV | Proposto |
