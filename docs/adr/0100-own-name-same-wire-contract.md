@@ -12,12 +12,12 @@ Dois projectos com o mesmo nome em linguagens diferentes confundem quem procura 
 
 - O projecto chama-se **Ondjango** e os pacotes `ondjango_*`.
 - O contrato no fio **não muda**: os tipos de erro continuam `urn:seiva:*` e a extensão OpenAPI `x-seiva-requires`.
-- O serviço apresenta-se como «Ondjango service».
+- O serviço apresenta-se como «Ondjango service», com a versão do Ondjango e não a do Seiva.
 - Os ADR 0001 a 0060 têm o número do ADR do Seiva de que partem. Os próprios começam em 0100.
 
 ## Estado da implementação
 
-Construído. A paridade aceita uma só diferença de nome, a do título no `openapi.json`.
+Construído. No `openapi.json`, a paridade só aceita duas diferenças: o título e a versão do serviço.
 
 ## Consequências
 

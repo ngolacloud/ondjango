@@ -12,7 +12,7 @@ passa a ser em Ayize. Os que começam em 0100 são do Ondjango. O 0023 e os 0051
 | Bloqueado pela Ayize | falta algo na linguagem ou na stdlib; o ADR diz o quê | 7 |
 | Não se aplica | só faz sentido em Rust | 1 |
 
-O estado descreve o código em 2026-12-23, com a Ayize 0.53.0. Quem muda o código muda o ADR, e o
+O estado descreve o código em 2026-12-23, com a Ayize 0.53.0 e o Seiva 0.5.1. Quem muda o código muda o ADR, e o
 `check.sh` confirma que esta lista e os ficheiros dizem o mesmo.
 
 ## Por onde começar

@@ -3,10 +3,15 @@
 # reference, built in a checkout of ngolacloud/seiva:
 #   cargo build --release -p shop-api
 #   RUST=<seiva>/target/release/shop-api ./check.sh
+# `versions.env` says which commit of Seiva and which Ayize.
 set -euo pipefail
 cd "$(dirname "$0")"
 AYIZE=${AYIZE:-ayize}
 [ -z "${RUST:-}" ] || RUST=$(cd "$(dirname "$RUST")" && pwd)/$(basename "$RUST")
+
+. ./versions.env
+echo "-- versions"; "$AYIZE" run versions.az
+[ "$("$AYIZE" --version)" = "ayize $AYIZE_VERSION" ] || { echo "FAIL $("$AYIZE" --version) is installed; versions.env asks for $AYIZE_VERSION"; exit 1; }
 
 echo "-- check"
 for p in pkgs/* shop/* apps/*; do
@@ -30,4 +35,4 @@ SHOP_API_ADDR=$r "$RUST" 2>/dev/null & pids="$!"
 for addr in $r $a; do
   for _ in $(seq 100); do curl -fs "http://$addr/health/live" >/dev/null && break; sleep 0.05; done
 done
-python3 parity/check.py "http://$r" "http://$a"
+python3 parity/check.py "http://$r" "http://$a" "$SEIVA_VERSION" "$ONDJANGO_VERSION"
