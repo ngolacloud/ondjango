@@ -16,7 +16,7 @@ fn operation(f, m, route) {
     let op = {"operationId": "${f.name.lower()}_${m.name}"}
     let responses = {}
     responses[str(route["status"])] = {"description": if route["status"] == 201 { "Created" } else { "OK" }, "content": media("application/json", ondjango_contract.json_schema(m.output))}
-    if m.requires != "" {
+    if !ondjango_contract.is_public(m.requires) {
         responses["401"] = failure("Unauthorized — missing or invalid bearer credential")
         responses["403"] = failure("Forbidden — the caller lacks the required permission")
         op["security"] = [{"bearerAuth": []}]
@@ -38,7 +38,7 @@ fn document(title: string, version: string, facades) {
     for f in facades {
         for m in f.methods {
             let route = ondjango_contract.route_of(f, m)
-            if m.requires != "" {
+            if !ondjango_contract.is_public(m.requires) {
                 guarded = true
             }
             if !(route["path"] in paths) {
