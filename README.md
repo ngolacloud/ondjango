@@ -19,12 +19,25 @@ mesmo.
 
 As decisões estão em [`docs/adr`](docs/adr/README.md): uma por cada ADR do Seiva, mais as próprias.
 
+## Versões
+
+São três produtos, cada um com o seu número. Não têm de coincidir.
+
+| Produto | Versão |
+|---|---|
+| Ondjango | 0.1.0 |
+| Seiva (Rust) | 0.5.1 |
+| Ayize (linguagem) | 0.53.0 |
+
+O Ondjango segue **uma** versão do Seiva e **uma** da Ayize, escritas em `versions.env`. O
+`check.sh` falha se algum ficheiro, o serviço ou a Ayize instalada disser outra coisa.
+
 ## Veredicto (2026-12-23, Ayize 0.53.0 e `main` em `6b9197ca`)
 
 | Pergunta | Resposta |
 |---|---|
 | Consegue exprimir a arquitectura do Seiva? | **Sim.** Cinco camadas, contrato único, outbox, coreografia por eventos |
-| Dá as mesmas respostas que o Rust? | **Quase.** 43 de 52 verificações idênticas, incluindo o `openapi.json` (só muda o nome do serviço); 9 diferenças, todas declaradas |
+| Dá as mesmas respostas que o Rust? | **Quase.** 43 de 52 verificações idênticas, incluindo o `openapi.json` (só mudam o nome e a versão do serviço); 9 diferenças, todas declaradas |
 | É correcta sob concorrência? | **Sim, no que se mediu.** 50 clientes, 300 unidades: exactamente 300 reservas e uma encomenda por chave, também com 8 núcleos no `main` |
 | Tem o desempenho do Rust e do Go? | **Não.** Nas rotas com lógica, 8 a 23 vezes menos pedidos/s na 0.53.0, e 2 a 6 vezes no `main` |
 | Tem o desempenho do Python? | **Na 0.53.0 não. No `main`, 0,6 a 1,4 vezes o Python**, conforme a rota e a ronda |
@@ -42,6 +55,7 @@ As decisões estão em [`docs/adr`](docs/adr/README.md): uma por cada ADR do Sei
 | `apps/shop_api` | `apps/shop-api`, com o relay ligado |
 | `lint.az` | a regra de camadas do `seiva lint`, escrita em Ayize |
 | `adr.az` | confirma que o índice das decisões diz o mesmo que os ficheiros |
+| `versions.az` | confirma que todas as versões são as de `versions.env` |
 
 **Não portado:** limitador de taxa, `/docs` e consola de administração, bases de dados
 (o store é em memória), gRPC, métricas e traces, CLI, os módulos `catalog`, `payments` e
@@ -65,7 +79,8 @@ Com a paridade, que precisa do serviço em Rust:
 
 ```sh
 git clone https://github.com/ngolacloud/seiva ../seiva
-(cd ../seiva && cargo build --release -p shop-api)
+. ./versions.env
+(cd ../seiva && git checkout "$SEIVA_REF" && cargo build --release -p shop-api)
 RUST=../seiva/target/release/shop-api ./check.sh
 ```
 

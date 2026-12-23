@@ -13,7 +13,7 @@ Uma dependência git na Ayize aponta para um repositório inteiro. A documentaç
 - Os pacotes, os módulos de exemplo e a aplicação vivem neste repositório e dependem uns dos outros por caminho.
 - Quem quiser usar o Ondjango clona-o, ou junta-o como submódulo, e aponta para `pkgs/`.
 - Não se publica cada pacote no seu repositório: mudam juntos.
-- Fixa-se a versão da Ayize na CI. Hoje é a 0.53.0.
+- O Ondjango segue uma só versão da Ayize e uma só do Seiva, escritas em `versions.env`. Os pacotes e o serviço têm todos o mesmo número. O `check.sh` falha se algum sítio divergir.
 
 ## Estado da implementação
 

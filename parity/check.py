@@ -2,7 +2,7 @@
 """Black-box parity: sends the SAME requests to the Rust and the Ayize service and
 compares status, contract headers and JSON body.
 
-    python3 parity/check.py <rust-base-url> <ayize-base-url>
+    python3 parity/check.py <rust-base-url> <ayize-base-url> <seiva-version> <ondjango-version>
 
 Both must be freshly started, the Ayize one with SHOP_API_RELAY=off (the Rust binary
 does not run its relay). A difference is a failure unless it is listed in KNOWN, and a
@@ -140,6 +140,7 @@ def observe(base, ids, case):
 
 def main():
     rust, ayize = sys.argv[1:3]
+    versions = sys.argv[3:5]
     a_ids, b_ids = Ids(), Ids()
     failed = known = 0
     for case in CASES:
@@ -165,7 +166,11 @@ def main():
     # The Rust binary also links catalog, payments and notifications.
     want["paths"] = {p: v for p, v in want["paths"].items() if p.startswith(("/v1/inventories", "/v1/orders"))}
     # The product name is the one intended difference; anything else in `info` must match.
-    want["info"]["title"] = "Ondjango service"
+    # Each service names itself and its own version; those two must be the declared ones.
+    found = [want["info"]["version"], got["info"]["version"]]
+    if found != versions:
+        sys.exit(f"FAIL  versions: the services say {found}, versions.env says {versions}")
+    want["info"] = {**want["info"], "title": "Ondjango service", "version": versions[1]}
     if want == got:
         print(f"ok    openapi.json ({len(got['paths'])} paths, identical)")
     else:

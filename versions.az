@@ -1,0 +1,34 @@
+// Everything that names a version agrees with `versions.env`.
+//
+// ayize run versions.az
+import fs
+import io
+import os
+
+fn main() {
+    let known = {}
+    for line in io.read_to_string("versions.env")?.lines() {
+        if line.contains("=") && !line.starts_with("#") {
+            let parts = line.split("=")
+            known[parts[0]] = parts[1]
+        }
+    }
+    let own = known["ONDJANGO_VERSION"]
+    let seiva = known["SEIVA_VERSION"]
+    let ayize = known["AYIZE_VERSION"]
+    let expected = [("apps/shop_api/src/shop.az", "ondjango_http.app(\"Ondjango service\", \"${own}\","), ("README.md", "| Ondjango | ${own} |"), ("README.md", "| Seiva (Rust) | ${seiva} |"), ("README.md", "| Ayize (linguagem) | ${ayize} |"), ("README.md", "releases/tag/v${ayize})"), ("docs/adr/README.md", "com a Ayize ${ayize} e o Seiva ${seiva}.")]
+    for group in ["pkgs", "shop", "apps"] {
+        for name in fs.read_dir(group)?.sort() {
+            expected.push(("${group}/${name}/Ayize.toml", "version = \"${own}\""))
+        }
+    }
+    let mut problems = 0
+    for (file, text) in expected {
+        if !io.read_to_string(file)?.contains(text) {
+            print("FAIL ${file}: expected `${text}`")
+            problems += 1
+        }
+    }
+    print("Ondjango ${own}, Seiva ${seiva}, Ayize ${ayize}: ${len(expected)} places, ${problems} problem(s)")
+    os.exit(if problems == 0 { 0 } else { 1 })
+}
