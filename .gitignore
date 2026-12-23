@@ -2,3 +2,5 @@ ayize_modules/
 build/
 Ayize.lock
 __pycache__/
+.seiva/
+oracle/

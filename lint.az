@@ -1,6 +1,6 @@
-// Layer rule of the Ayize port (ADR 0003), read from the imports.
+// Layer rule (ADR 0003), read from the imports.
 //
-// ayize run lint.az            (from ayize/)
+// ayize run lint.az
 //
 // Ayize resolves an import from any package the APPLICATION declares, so an undeclared
 // dependency still runs: this is what refuses it.

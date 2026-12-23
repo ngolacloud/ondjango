@@ -1,0 +1,35 @@
+// The index of the decisions says what the files say.
+//
+// ayize run adr.az
+import fs
+import io
+import os
+
+fn main() {
+    let index = io.read_to_string("docs/adr/README.md")?
+    let problems = []
+    let files = fs.read_dir("docs/adr")?.sort().filter(fn(f) => f != "README.md")
+    for file in files {
+        let lines = io.read_to_string("docs/adr/${file}")?.lines()
+        let number = file.slice(0, 4)
+        let head = "# ADR ${number} — "
+        let state = lines.filter(fn(l) => l.starts_with("- Estado: "))
+        if !lines[0].starts_with(head) || len(state) != 1 {
+            problems.push("${file}: needs the title `${head}…` and one `- Estado:` line")
+            continue
+        }
+        let row = "| [${number}](${file}) | ${lines[0].replace(head, "")} | ${state[0].replace("- Estado: ", "")} |"
+        if !index.lines().contains(row) {
+            problems.push("${file}: the index has no row\n     ${row}")
+        }
+    }
+    let rows = index.lines().filter(fn(l) => l.starts_with("| [")).len()
+    if rows != len(files) {
+        problems.push("the index has ${rows} rows for ${len(files)} files")
+    }
+    for p in problems {
+        print("FAIL ${p}")
+    }
+    print("${len(files)} decisions, ${len(problems)} problem(s)")
+    os.exit(if len(problems) == 0 && len(files) > 0 { 0 } else { 1 })
+}

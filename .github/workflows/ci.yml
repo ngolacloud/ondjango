@@ -1,0 +1,46 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  AYIZE_VERSION: "0.53.0"
+  AYIZE_SHA256: ba87f6a268623014278bc240fe1c06a33d0b89f7702d02b150ccb1407ceff2ee
+  # The Seiva the parity was last checked against. Move it on purpose, not by surprise.
+  SEIVA_REF: 9b98159376e1f4249eea39f0c5783eef49be4e88
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Ayize
+        run: |
+          mkdir -p "$HOME/bin"
+          curl -fsSL -o "$HOME/bin/ayize" "https://github.com/angolardevops/ayize/releases/download/v$AYIZE_VERSION/ayize-$AYIZE_VERSION-linux-x64"
+          echo "$AYIZE_SHA256  $HOME/bin/ayize" | sha256sum -c
+          chmod +x "$HOME/bin/ayize"
+          echo "$HOME/bin" >> "$GITHUB_PATH"
+      - uses: actions/checkout@v4
+        with:
+          repository: ngolacloud/seiva
+          ref: ${{ env.SEIVA_REF }}
+          path: .seiva
+      - uses: actions/cache@v4
+        id: oracle
+        with:
+          path: oracle
+          key: shop-api-${{ runner.os }}-${{ env.SEIVA_REF }}
+      - name: Build the Rust reference
+        if: steps.oracle.outputs.cache-hit != 'true'
+        run: |
+          (cd .seiva && cargo build --release --locked -p shop-api)
+          mkdir -p oracle && cp .seiva/target/release/shop-api oracle/
+      - name: Every gate, parity included
+        run: RUST=oracle/shop-api ./check.sh

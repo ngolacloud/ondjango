@@ -14,6 +14,12 @@ extensão OpenAPI `x-seiva-requires`: um cliente do Seiva funciona sem mudar nad
 O juiz é o Seiva em Rust: os dois serviços recebem os mesmos pedidos e têm de responder o
 mesmo.
 
+> **Ainda não serve para produção.** Os dados ficam na memória, e **um inquilino consegue ler as
+> encomendas de outro** ([ADR 0005](docs/adr/0005-object-level-authorization-bola.md)). O `shop_api`
+> é um exemplo, com um token escrito no código: não o exponhas na rede.
+
+As decisões estão em [`docs/adr`](docs/adr/README.md): uma por cada ADR do Seiva, mais as próprias.
+
 ## Veredicto (2026-12-23, Ayize 0.53.0 e `main` em `6b9197ca`)
 
 | Pergunta | Resposta |
@@ -23,7 +29,7 @@ mesmo.
 | É correcta sob concorrência? | **Sim, no que se mediu.** 50 clientes, 300 unidades: exactamente 300 reservas e uma encomenda por chave, também com 8 núcleos no `main` |
 | Tem o desempenho do Rust e do Go? | **Não.** Nas rotas com lógica, 8 a 23 vezes menos pedidos/s na 0.53.0, e 2 a 6 vezes no `main` |
 | Tem o desempenho do Python? | **Na 0.53.0 não. No `main`, 0,6 a 1,4 vezes o Python**, conforme a rota e a ronda |
-| Está pronta para produção? | **Ainda não.** Bloqueiam os erros numa tarefa dona de estado (lacuna 2) e o `ayize build` (lacuna 3); a fuga de memória (lacuna 1) está corrigida no `main` da Ayize, por lançar |
+| Está pronta para produção? | **Ainda não.** Do lado da Ayize, as três lacunas que bloqueavam têm correcção, por lançar. Do lado do Ondjango faltam o isolamento entre inquilinos, uma base de dados e o limitador de taxa |
 
 ## O que está portado
 
@@ -36,6 +42,7 @@ mesmo.
 | `shop/inventory_*`, `shop/orders_*` | `examples/shop/{inventory,orders}`, um pacote por camada |
 | `apps/shop_api` | `apps/shop-api`, com o relay ligado |
 | `lint.az` | a regra de camadas do `seiva lint`, escrita em Ayize |
+| `adr.az` | confirma que o índice das decisões diz o mesmo que os ficheiros |
 
 **Não portado:** limitador de taxa, `/docs` e consola de administração, bases de dados
 (o store é em memória), gRPC, métricas e traces, CLI, os módulos `catalog`, `payments` e
@@ -43,15 +50,24 @@ mesmo.
 
 ## Correr
 
+Precisa da [Ayize 0.53.0](https://github.com/angolardevops/ayize/releases/tag/v0.53.0).
+
 ```sh
-cd ayize/apps/shop_api && ayize run      # http://127.0.0.1:8090, token: shop-token
+cd apps/shop_api && ayize run      # http://127.0.0.1:8090, token: shop-token
 ```
 
-Todos os portões, a partir da raiz do repositório:
+Todos os portões:
 
 ```sh
-cargo build --release -p shop-api
-RUST=target/release/shop-api ayize/check.sh
+./check.sh
+```
+
+Com a paridade, que precisa do serviço em Rust:
+
+```sh
+git clone https://github.com/ngolacloud/seiva ../seiva
+(cd ../seiva && cargo build --release -p shop-api)
+RUST=../seiva/target/release/shop-api ./check.sh
 ```
 
 Sem `RUST`, o `check.sh` corre tudo menos a paridade, e di-lo. As diferenças aceites
@@ -96,7 +112,7 @@ Como ler:
 - **O Python é a stdlib com threads**, não FastAPI com uvicorn.
 - **O servidor da Ayize não é o problema.** Um `http.serve` com resposta fixa deu 44 mil
   pedidos/s na 0.53.0. O custo está em interpretar o código do framework.
-- **O AOT não foi medido.** O binário instalado não traz o backend nativo.
+- **O AOT não foi medido.**
 
 Repetir: `RUST=<shop-api sem limitador de taxa> bench/run.sh`.
 
@@ -115,10 +131,12 @@ Todas confirmadas a correr código. As marcadas com ● foram repetidas no `main
    dizia que não havia forma nenhuma de recuperar, e estava errada.* `let t = spawn f(x)` e
    `t.wait()` devolvem `Err` se `f` falhar, já na 0.53.0. Falta o mesmo dentro de uma tarefa:
    a que é dona do estado perde-o ao falhar, e uma biblioteca não consegue isolar uma closure
-   do utilizador. O relay pode ser vigiado já com `t.wait()`. Há uma proposta, a AEP-0042
-   (`task.guard`).
+   do utilizador. *Resolvido no `main` da Ayize com `task.guard` (AEP-0042,
+   angolardevops/ayize#562), por lançar.* Aqui aplica-se com o
+   [ADR 0106](docs/adr/0106-contain-subscriber-errors.md).
 3. ● **`ayize build` esquece ficheiros.** Uma biblioteca com mais de um ficheiro corre com
-   `ayize run`, mas o binário falha ao arrancar com `E0426`.
+   `ayize run`, mas o binário falha ao arrancar com `E0426`. Se dois pacotes tiverem um ficheiro
+   com o mesmo nome, usa o errado sem dar erro. *Correcção em revisão: angolardevops/ayize#566.*
 
 ### Obrigam a contornar no desenho de bibliotecas
 
@@ -166,7 +184,10 @@ Todas confirmadas a correr código. As marcadas com ● foram repetidas no `main
 
 ## A seguir
 
-1. Lançar a correcção da lacuna 1, resolver a 2 e a 3 na Ayize, e repetir o `check.sh` e o `bench/run.sh`.
-2. Adaptador PostgreSQL do store, com o commit numa única transacção da base de dados.
-3. Limitador de taxa, que o Rust liga por omissão.
-4. Medir com o AOT.
+A ordem e as razões estão no [índice das decisões](docs/adr/README.md#por-onde-começar). Em paralelo:
+lançar a versão da Ayize com as três correcções, repetir o `check.sh` e o `bench/run.sh`, e medir com
+o AOT.
+
+## Licença
+
+[Apache-2.0](LICENSE-APACHE) ou [MIT](LICENSE-MIT), à escolha.

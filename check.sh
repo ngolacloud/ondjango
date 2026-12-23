@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Every gate of the Ayize port. Needs only `ayize`; the parity gate also needs python3
-# and a built Rust reference:
+# Every gate. Needs only `ayize`; the parity gate also needs python3 and the Rust
+# reference, built in a checkout of ngolacloud/seiva:
 #   cargo build --release -p shop-api
-#   RUST=../target/release/shop-api ./check.sh
+#   RUST=<seiva>/target/release/shop-api ./check.sh
 set -euo pipefail
 cd "$(dirname "$0")"
 AYIZE=${AYIZE:-ayize}
@@ -15,6 +15,7 @@ for p in pkgs/* shop/* apps/*; do
   (cd "$p" && "$AYIZE" update >/dev/null && "$AYIZE" check)
 done
 echo "-- layers"; "$AYIZE" run lint.az
+echo "-- decisions"; "$AYIZE" run adr.az
 echo "-- tests"; (cd apps/shop_api && "$AYIZE" test src/shop_test.az)
 
 if [ -z "${RUST:-}" ]; then echo "-- parity: SKIPPED (set RUST=<shop-api binary>)"; exit 0; fi
