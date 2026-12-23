@@ -21,4 +21,4 @@ Construído: 52 verificações, 43 iguais, 9 diferenças declaradas. A CI compil
 
 ## Consequências
 
-O juiz também erra: o que o Seiva faz mal, a paridade aprova. A leitura entre inquilinos ([ADR 0005](0005-object-level-authorization-bola.md)) é um caso desses.
+O juiz também erra: o que o Seiva faz mal, a paridade aprova. A leitura entre inquilinos ([ADR 0005](0005-object-level-authorization-bola.md)) passou por ela sem se notar. O que é de segurança tem testes próprios.

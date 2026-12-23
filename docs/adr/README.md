@@ -6,8 +6,8 @@ passa a ser em Ayize. Os que começam em 0100 são do Ondjango. O 0023 e os 0051
 
 | Estado | Quer dizer | Quantos |
 |---|---|---|
-| Aceite, construído | decidido, e o código está cá | 10 |
-| Aceite, construído em parte | decidido; o ADR diz o que falta | 16 |
+| Aceite, construído | decidido, e o código está cá | 11 |
+| Aceite, construído em parte | decidido; o ADR diz o que falta | 15 |
 | Proposto | desenho por aprovar, sem código | 29 |
 | Bloqueado pela Ayize | falta algo na linguagem ou na stdlib; o ADR diz o quê | 7 |
 | Não se aplica | só faz sentido em Rust | 1 |
@@ -17,11 +17,10 @@ O estado descreve o código em 2026-12-23, com a Ayize 0.53.0. Quem muda o códi
 
 ## Por onde começar
 
-1. [ADR 0005](0005-object-level-authorization-bola.md): separar os dados por inquilino. É uma falha de segurança.
-2. [ADR 0019](0019-fail-closed-authorization.md): recusar uma permissão vazia.
-3. [ADR 0106](0106-contain-subscriber-errors.md): conter os erros dos subscritores, assim que houver versão da Ayize.
-4. [ADR 0030](0030-pluggable-data-layer.md): PostgreSQL. Outros esperam por este.
-5. [ADR 0012](0012-cloud-native-health-and-limits.md): o limitador de taxa.
+1. [ADR 0019](0019-fail-closed-authorization.md): recusar uma permissão vazia.
+2. [ADR 0106](0106-contain-subscriber-errors.md): conter os erros dos subscritores, assim que houver versão da Ayize.
+3. [ADR 0030](0030-pluggable-data-layer.md): PostgreSQL. Outros esperam por este.
+4. [ADR 0012](0012-cloud-native-health-and-limits.md): o limitador de taxa.
 
 O que mais desbloqueava, do lado da Ayize: assinaturas RS256 e ES256, cifra autenticada, Argon2, e
 respostas enviadas aos poucos no `http.serve`.
@@ -34,7 +33,7 @@ respostas enviadas aos poucos no `http.serve`.
 | [0002](0002-core-ports-and-test-doubles.md) | Portas do núcleo e duplos em memória | Aceite, construído em parte |
 | [0003](0003-module-layering-and-facade-impl.md) | Camadas do módulo e onde se liga a facade | Aceite, construído |
 | [0004](0004-dorm-data-layer-gateway.md) | O gateway do DORM | Não se aplica |
-| [0005](0005-object-level-authorization-bola.md) | Autorização ao nível do objecto | Aceite, construído em parte |
+| [0005](0005-object-level-authorization-bola.md) | Autorização ao nível do objecto | Aceite, construído |
 | [0006](0006-identity-and-authentication.md) | Um `Principal` verificado | Aceite, construído em parte |
 | [0007](0007-wire-schema-contract-fidelity.md) | O esquema do DTO é um valor | Aceite, construído |
 | [0008](0008-admin-console-as-an-extension.md) | A consola de administração é uma extensão | Proposto |

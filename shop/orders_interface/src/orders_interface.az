@@ -47,16 +47,19 @@ struct OrdersApi {
 }
 
 impl OrdersApi {
-    fn place(self, ctx, cmd) {
+    /// The caller's own scope. No tenant is an error, for a read as for a write.
+    fn scope(self, ctx) {
         let scope_of = self.scope_of
-        let scope = match scope_of(ctx.tenant()) { Ok(s) => { Ok(s) }, Err(e) => { Err(orders_facade.invalid(e)) } }?
-        return self.service.place(scope, cmd, replay_of(ctx, cmd))
+        return match scope_of(ctx.tenant()) { Ok(s) => { Ok(s) }, Err(e) => { Err(orders_facade.invalid(e)) } }
     }
-    fn get(self, id: string) {
-        return self.service.get(id)
+    fn place(self, ctx, cmd) {
+        return self.service.place(self.scope(ctx)?, cmd, replay_of(ctx, cmd))
     }
-    fn list_all(self) {
-        return self.service.list_all()
+    fn get(self, ctx, id: string) {
+        return self.service.get(self.scope(ctx)?, id)
+    }
+    fn list_all(self, ctx) {
+        return self.service.list_all(self.scope(ctx)?)
     }
 }
 

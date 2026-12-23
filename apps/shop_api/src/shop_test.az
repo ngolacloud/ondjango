@@ -103,7 +103,64 @@ fn test_permission_and_tenant_fail_closed() {
     assert(relay(store) == 0, "neither published")
 }
 
+fn as_tenant(store, tenant) {
+    let known = {}
+    known[ondjango_http.token_key("t")] = if tenant == nil { ondjango_contract.without_tenant("t", ["orders.manage", "orders.read"]) } else { ondjango_contract.in_tenant("t", tenant, ["orders.manage", "orders.read"]) }
+    let app = shop.compose(store, known)
+    return fn(verb, path, body) => ondjango_http.handle(app, {"method": verb, "path": path, "body": body, "headers": {"authorization": "Bearer t", "idempotency-key": "same"}})
+}
+
+fn test_a_tenant_never_sees_the_orders_of_another() {
+    let store = ondjango_store.memory()
+    let alpha = as_tenant(store, "alpha")
+    let beta = as_tenant(store, "beta")
+    let placed = alpha("POST", "/v1/orders/place", order(1))["body"]
+    let path = "/v1/orders/${placed["id"]}"
+    assert(alpha("GET", path, nil)["body"] == placed, "the owner reads it")
+    assert(len(alpha("GET", "/v1/orders", nil)["body"]) == 1, "and lists it")
+    assert(beta("GET", path, nil)["status"] == 404, "another tenant is told it does not exist")
+    assert(len(beta("GET", "/v1/orders", nil)["body"]) == 0, "nor does it show in the list")
+    assert(beta("POST", "/v1/orders/place", order(2))["body"]["id"] != placed["id"], "the same Idempotency-Key is another key")
+    assert(len(alpha("GET", "/v1/orders", nil)["body"]) == 1, "and what beta writes stays in beta")
+}
+
+fn test_reading_without_a_tenant_is_refused() {
+    let homeless = as_tenant(ondjango_store.memory(), nil)
+    for path in ["/v1/orders", "/v1/orders/1"] {
+        let r = homeless("GET", path, nil)
+        assert(r["status"] == 422 && r["body"]["detail"] == "caller has no tenant", path)
+    }
+}
+
 // ── unit of work ──
+fn test_each_scope_has_its_own_rows() {
+    let store = ondjango_store.memory()
+    let uow = ondjango_store.unit_of_work(store)
+    // The last two would share a name if tenant and table were only glued together.
+    let places = [(ondjango_store.global_scope(), "t"), (ondjango_store.tenant("a")?, "t"), (ondjango_store.tenant("a")?, "b:t"), (ondjango_store.tenant("a:b")?, "t")]
+    for (i, place) in places.enumerate() {
+        let (scope, table) = place
+        assert(uow.read(scope, fn(tx) => tx.get(table, "k")) == nil, "nothing here before writing")
+        uow.transaction(scope, fn(tx) => Ok(tx.put(table, "k", {"n": i})))?
+    }
+    for (i, place) in places.enumerate() {
+        let (scope, table) = place
+        assert(uow.read(scope, fn(tx) => tx.scan(table)) == [{"n": i}], "its own row and no other")
+    }
+}
+
+fn test_a_subscriber_works_in_the_tenant_of_the_event() {
+    let store = ondjango_store.memory()
+    let uow = ondjango_store.unit_of_work(store)
+    let alpha = ondjango_store.tenant("alpha")?
+    uow.transaction(alpha, fn(tx) => Ok(tx.publish("x", {"n": 1})))?
+    let copy = fn(joined, event) => joined.transaction(ondjango_store.tenant(event["tenant"])?, fn(tx) => Ok(tx.put("seen", "k", event["data"])))
+    ondjango_store.drain(store, [ondjango_store.subscriber("copy", "x", copy)], 1, 0.0)
+    assert(uow.read(alpha, fn(tx) => tx.get("seen", "k")) == {"n": 1}, "written for alpha")
+    assert(uow.read(ondjango_store.tenant("beta")?, fn(tx) => tx.get("seen", "k")) == nil, "not for beta")
+    assert(uow.read(ondjango_store.global_scope(), fn(tx) => tx.get("seen", "k")) == nil, "nor globally")
+}
+
 fn test_a_failed_transaction_writes_nothing() {
     let store = ondjango_store.memory()
     let r = ondjango_store.unit_of_work(store).transaction(ondjango_store.global_scope(), fn(tx) {
@@ -112,7 +169,7 @@ fn test_a_failed_transaction_writes_nothing() {
     return Err("no")
 })
     assert(is_err(r), "the error comes back")
-    assert(ondjango_store.begin(store).get("t", "k") == nil, "no row")
+    assert(ondjango_store.begin(store, ondjango_store.global_scope()).get("t", "k") == nil, "no row")
     assert(len(store.call("outbox", 10)) == 0, "no event")
 }
 
@@ -124,7 +181,7 @@ fn test_a_concurrent_write_makes_the_transaction_run_again() {
     let n = if row == nil { 0 } else { row["n"] }
     runs.push(n)
     if len(runs) == 1 {
-        let other = ondjango_store.begin(store)
+        let other = ondjango_store.begin(store, ondjango_store.global_scope())
         other.put("t", "k", {"n": 10})
         assert(other.commit() == "ok", "the other one commits first")
     }
