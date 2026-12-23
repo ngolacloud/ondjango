@@ -38,7 +38,7 @@ impl InventoryService {
         let item = if found == nil { inventory_domain.empty_stock(cmd["product_id"]) } else { found }
         item.receive(cmd["qty"])?
         self.stock.save_stock(tx, item)
-        tx.publish("inventory.received", moved(item, cmd["qty"]))
+        tx.publish(inventory_facade.received(), moved(item, cmd["qty"]))
         return Ok(to_dto(item))
     }))
     }
@@ -50,7 +50,7 @@ impl InventoryService {
         }
         item.reserve(cmd["qty"])?
         self.stock.save_stock(tx, item)
-        tx.publish("inventory.reserved", moved(item, cmd["qty"]))
+        tx.publish(inventory_facade.reserved(), moved(item, cmd["qty"]))
         return Ok(to_dto(item))
     }))
     }

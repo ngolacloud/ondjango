@@ -17,6 +17,20 @@ fn stock_dto() {
     return ondjango_contract.t_record("StockDto", [("product_id", ondjango_contract.t_wire_id()), ("available", ondjango_contract.t_u64())])
 }
 
+fn moved(topic: string, name: string) {
+    return ondjango_contract.event(topic, ondjango_contract.t_record(name, [("product_id", ondjango_contract.t_wire_id()), ("qty", ondjango_contract.t_u64()), ("available", ondjango_contract.t_u64())]))
+}
+
+/// What `receive` publishes: `available` is the stock after it.
+fn received() {
+    return moved("inventory.received.v1", "StockReceived")
+}
+
+/// What `reserve` publishes.
+fn reserved() {
+    return moved("inventory.reserved.v1", "StockReserved")
+}
+
 /// One variant per way the contract can fail: the type decides the HTTP status.
 enum InventoryError {
     Invalid(string)
@@ -52,7 +66,7 @@ contract Inventory {
 
 fn descriptor() {
     let query = ondjango_contract.t_record("ProductId", [("id", ondjango_contract.t_u128())])
-    return ondjango_contract.facade("Inventory", "v1", [ondjango_contract.method("receive", "inventory.manage", stock_movement("ReceiveStock"), stock_dto(), positive_quantity), ondjango_contract.method("reserve", "inventory.manage", stock_movement("Reserve"), stock_dto(), positive_quantity), ondjango_contract.method("available", "inventory.read", query, stock_dto(), nil)])
+    return ondjango_contract.facade("Inventory", "v1", [ondjango_contract.method("receive", "inventory.manage", stock_movement("ReceiveStock"), stock_dto(), positive_quantity), ondjango_contract.method("reserve", "inventory.manage", stock_movement("Reserve"), stock_dto(), positive_quantity), ondjango_contract.method("available", "inventory.read", query, stock_dto(), nil)]).publishing(fn() => [received(), reserved()])
 }
 
 /// Binds a service to the contract. The annotation makes Ayize check the methods.

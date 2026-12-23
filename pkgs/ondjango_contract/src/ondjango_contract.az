@@ -365,6 +365,71 @@ fn decode(s, v, path: string, unknown) {
     return Ok(out)
 }
 
+// ── Events ─────────────────────────────────────────────────────────────────
+/// An event a module publishes: as much a contract as a route. A change its readers
+/// would not survive is another topic, `….v2`, published beside this one.
+struct Event {
+    topic: string
+    body: any
+}
+
+/// `body` is a `t_record`. Declared once, in the facade of the module that publishes.
+fn event(topic: string, body) {
+    return Event { topic: topic, body: body }
+}
+
+impl Event {
+    /// What the publisher may send: every declared field, and nothing else.
+    fn encode(self, data) {
+        let unknown = []
+        let body = match decode(self.body, data, "", unknown) { Ok(b) => { Ok(b) }, Err(why) => { Err("event ${self.topic}: ${why}") } }?
+        if len(unknown) > 0 {
+            return Err("event ${self.topic}: field `${unknown[0]}` is not in its schema")
+        }
+        return Ok(body)
+    }
+    /// What a subscriber gets: the declared fields. One it does not know is dropped, so
+    /// that a publisher may add a field without a new topic.
+    fn decode(self, data) {
+        return match decode(self.body, data, "", []) { Ok(b) => { Ok(b) }, Err(why) => { Err("event ${self.topic}: ${why}") } }
+    }
+    fn check(self) {
+        let parts = self.topic.split(".")
+        let version = parts[len(parts) - 1]
+        let number = version.slice(1, len(version))
+        if len(parts) < 3 || parts.contains("") || !version.starts_with("v") || !is_digits(number) || number.starts_with("0") {
+            return Err("event `${self.topic}`: a topic is `module.what_happened.v1`, with its version")
+        }
+        if self.body["kind"] != "record" {
+            return Err("event `${self.topic}`: the body must be a record")
+        }
+        return Ok(nil)
+    }
+}
+
+/// Every event of `facades`, by topic. A malformed one, or two that claim one topic, are
+/// an error. Call it once, at boot.
+fn catalogue(facades) {
+    let known = {}
+    for f in facades {
+        let declared = f.events
+        for e in declared() {
+            match e.check() {
+                Ok(_) => {
+                }
+                Err(why) => {
+                    return Err("facade ${f.name}: ${why}")
+                }
+            }
+            if e.topic in known {
+                return Err("event `${e.topic}` is declared twice")
+            }
+            known[e.topic] = e
+        }
+    }
+    return Ok(known)
+}
+
 // ── Facade descriptor ──────────────────────────────────────────────────────
 struct Method {
     name: string
@@ -378,6 +443,15 @@ struct Facade {
     name: string
     version: string
     methods: any
+    events: any
+}
+
+impl Facade {
+    /// The same facade, which also publishes `events`, a `fn() -> list`: a facade is
+    /// built in every request, and only the boot needs these.
+    fn publishing(self, events) {
+        return Facade { name: self.name, version: self.version, methods: self.methods, events: events }
+    }
 }
 
 /// One contract method. `requires` is a permission, or `public()`. `validate` is `fn(cmd) -> Result<nil, string>`, or nil.
@@ -386,7 +460,7 @@ fn method(name: string, requires: string, input, output, validate) {
 }
 
 fn facade(name: string, version: string, methods) {
-    return Facade { name: name, version: version, methods: methods }
+    return Facade { name: name, version: version, methods: methods, events: fn() => [] }
 }
 
 /// A facade bound to its implementation: what the transport mounts.

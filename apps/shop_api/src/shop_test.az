@@ -10,7 +10,9 @@ import ondjango_edge
 import inventory_domain
 import inventory_facade
 import orders_domain
+import orders_facade
 import json
+import io
 import os
 
 fn fresh_store() {
@@ -73,6 +75,10 @@ fn stocked(qty) {
     let r = post(store, "/v1/inventories/receive", "{\"product_id\":\"42\",\"qty\":${qty}}")
     assert(r["status"] == 200, "stock seeded")
     return store
+}
+
+fn counted() {
+    return ondjango_contract.event("test.counted.v1", ondjango_contract.t_record("Counted", [("n", ondjango_contract.t_u64())]))
 }
 
 fn relay(store) {
@@ -229,9 +235,9 @@ fn test_a_subscriber_works_in_the_tenant_of_the_event() {
     let store = fresh_store()
     let uow = ondjango_store.unit_of_work(store)
     let alpha = ondjango_store.tenant("alpha")?
-    uow.transaction(alpha, fn(tx) => Ok(tx.publish("x", {"n": 1})))?
+    uow.transaction(alpha, fn(tx) => Ok(tx.publish(counted(), {"n": 1})))?
     let copy = fn(joined, event) => joined.transaction(ondjango_store.tenant(event["tenant"])?, fn(tx) => Ok(tx.put("seen", "k", event["data"])))
-    ondjango_store.drain(store, [ondjango_store.subscriber("copy", "x", copy)], 1, 0.0)
+    ondjango_store.drain(store, [ondjango_store.subscriber("copy", counted(), copy)], 1, 0.0)
     assert(uow.read(alpha, fn(tx) => tx.get("seen", "k")) == {"n": 1}, "written for alpha")
     assert(uow.read(ondjango_store.tenant("beta")?, fn(tx) => tx.get("seen", "k")) == nil, "not for beta")
     assert(uow.read(ondjango_store.global_scope(), fn(tx) => tx.get("seen", "k")) == nil, "nor globally")
@@ -241,7 +247,7 @@ fn test_a_failed_transaction_writes_nothing() {
     let store = fresh_store()
     let r = ondjango_store.unit_of_work(store).transaction(ondjango_store.global_scope(), fn(tx) {
     tx.put("t", "k", {"n": 1})
-    tx.publish("x", {})
+    tx.publish(counted(), {"n": 1})
     return Err("no")
 })
     assert(is_err(r), "the error comes back")
@@ -288,6 +294,74 @@ fn test_an_order_beyond_the_stock_is_dead_lettered_whole() {
     relay(store)
     assert(available(store) == 5, "the first line is not reserved on its own")
     assert(len(answer(store, "dead_letters", nil)) == 1, "kept for an operator")
+}
+
+// ── events as contracts ──
+fn publishing(events) {
+    return ondjango_contract.catalogue([ondjango_contract.facade("T", "v1", []).publishing(fn() => events)])
+}
+
+fn test_an_event_without_a_version_or_a_record_stops_the_boot() {
+    let body = counted().body
+    assert(is_ok(publishing([counted()])), "a good one")
+    for topic in ["test.counted", "test.counted.v", "test.counted.v0", "test.counted.1", "test.counted.x1", "counted.v1", "test..v1", "test.counted.v1x", ""] {
+        assert(is_err(publishing([ondjango_contract.event(topic, body)])), "refused: `${topic}`")
+    }
+    assert(is_err(publishing([ondjango_contract.event("test.counted.v1", ondjango_contract.t_u64())])), "a body that cannot grow")
+}
+
+fn test_one_topic_has_one_owner() {
+    let f = ondjango_contract.facade("T", "v1", []).publishing(fn() => [counted()])
+    assert(is_ok(ondjango_contract.catalogue([f])), "alone")
+    assert(is_err(ondjango_contract.catalogue([f, f])), "twice")
+}
+
+fn test_a_subscriber_to_nothing_stops_the_boot() {
+    let app = shop.compose(ondjango_store.memory(), {})
+    assert(is_ok(shop.check(app, shop.subscribers())), "the real ones")
+    assert(is_err(shop.check(app, [ondjango_store.subscriber("lost", counted(), nil)])), "nobody publishes it")
+}
+
+fn test_an_event_that_breaks_its_schema_is_never_stored() {
+    let store = fresh_store()
+    for data in [{}, {"n": "1"}, {"n": 1, "extra": true}, nil] {
+        let inner = fn(tx) {
+            tx.put("t", "k", {"n": 1})
+            // Published from another scope of the same transaction, as a subscriber does.
+            tx.within(ondjango_store.global_scope()).publish(counted(), data)
+            return Ok(nil)
+        }
+        let tx = ondjango_store.begin(store, ondjango_store.global_scope())
+        inner(tx)
+        assert(tx.commit().starts_with("refused: event test.counted.v1: "), "refused, and it says which")
+    }
+    assert(ondjango_store.begin(store, ondjango_store.global_scope()).get("t", "k") == nil, "nor what came with it")
+    assert(len(pending(store)) == 0, "no event")
+}
+
+/// Puts an event in the outbox as another version of the service would have.
+fn from_elsewhere(store, topic, data) {
+    assert(store.call("commit", {"reads": [], "writes": [], "events": [(topic, "demo", data)]}) == Ok("ok"), "stored")
+}
+
+fn test_a_subscriber_never_sees_an_event_that_breaks_the_contract() {
+    let store = fresh_store()
+    let seen = []
+    let sub = ondjango_store.subscriber("s", counted(), fn(_uow, event) {
+        seen.push(event["data"])
+        return Ok(nil)
+    })
+    from_elsewhere(store, "test.counted.v1", {"count": 1})
+    from_elsewhere(store, "test.counted.v1", {"n": 2, "added_later": true})
+    ondjango_store.drain(store, [sub], 1, 0.0)
+    assert(seen == [{"n": 2}], "only the good one, with what it knows about")
+    let dead = answer(store, "dead_letters", nil)
+    assert(len(dead) == 1 && str(dead[0]).contains("missing field `n`"), "the other is kept, with the reason")
+}
+
+fn test_what_the_shop_publishes_is_what_events_json_says() {
+    let events = shop.check(shop.compose(ondjango_store.memory(), {}), shop.subscribers())?
+    assert(io.read_to_string("events.json")? == "${shop.published(events)}\n", "an event changed: see src/events.az")
 }
 
 fn test_the_same_idempotency_key_places_one_order() {
@@ -526,6 +600,6 @@ fn test_postgres_refusing_a_row_dead_letters_the_event() {
     }
     let store = stocked(1)
     let refused = fn(uow, _event) => uow.transaction(ondjango_store.global_scope(), fn(tx) => Ok(tx.put("t", json.parse("\"\\u0000\"")?, {})))
-    ondjango_store.drain(ondjango_store.patient(store), [ondjango_store.subscriber("bad", "inventory.received", refused)], 2, 0.0)
+    ondjango_store.drain(ondjango_store.patient(store), [ondjango_store.subscriber("bad", inventory_facade.received(), refused)], 2, 0.0)
     assert(len(answer(store, "dead_letters", nil)) == 1, "kept for an operator, and the relay goes on")
 }

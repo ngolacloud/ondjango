@@ -1,0 +1,12 @@
+// The events this service publishes, with the JSON Schema of each body:
+//
+//   ayize run src/events.az > events.json
+//
+// The file is under version control and a test compares them, so nobody changes an event
+// without noticing. A change its readers would not survive needs a new topic instead.
+import shop
+import ondjango_store
+
+fn main() {
+    print(shop.published(shop.check(shop.compose(ondjango_store.memory(), {}), shop.subscribers())?))
+}

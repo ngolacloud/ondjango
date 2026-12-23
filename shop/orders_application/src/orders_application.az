@@ -45,7 +45,7 @@ impl OrdersService {
             }
         }
         self.orders.save_order(tx, order)
-        tx.publish(orders_facade.placed_topic(), {"id": order.id, "customer": order.customer, "lines": line_dtos(order)})
+        tx.publish(orders_facade.placed(), {"id": order.id, "customer": order.customer, "lines": line_dtos(order)})
         let dto = to_dto(order)
         if replay != nil {
             replay.store(tx, dto)
