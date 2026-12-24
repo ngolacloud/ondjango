@@ -14,7 +14,8 @@ extensão OpenAPI `x-seiva-requires`: um cliente do Seiva funciona sem mudar nad
 O juiz é o Seiva em Rust: os dois serviços recebem os mesmos pedidos e têm de responder o
 mesmo.
 
-> **Ainda não serve para produção.** Os dados ficam na memória e perdem-se ao reiniciar. O
+> **Ainda não serve para produção.** Não limita a taxa de pedidos, e um erro de execução num
+> subscritor pára a entrega de eventos ([ADR 0106](docs/adr/0106-contain-subscriber-errors.md)). O
 > `shop_api` é um exemplo, com um token escrito no código: não o exponhas na rede.
 
 As decisões estão em [`docs/adr`](docs/adr/README.md): uma por cada ADR do Seiva, mais as próprias.
@@ -41,7 +42,7 @@ O Ondjango segue **uma** versão do Seiva e **uma** da Ayize, escritas em `versi
 | É correcta sob concorrência? | **Sim, no que se mediu.** 50 clientes, 300 unidades: exactamente 300 reservas e uma encomenda por chave, também com 8 núcleos no `main` |
 | Tem o desempenho do Rust e do Go? | **Não.** Nas rotas com lógica, 8 a 23 vezes menos pedidos/s na 0.53.0, e 2 a 6 vezes no `main` |
 | Tem o desempenho do Python? | **Na 0.53.0 não. No `main`, 0,6 a 1,4 vezes o Python**, conforme a rota e a ronda |
-| Está pronta para produção? | **Ainda não.** Do lado da Ayize, as três lacunas que bloqueavam têm correcção, por lançar. Do lado do Ondjango faltam uma base de dados e o limitador de taxa |
+| Está pronta para produção? | **Ainda não.** Do lado da Ayize, as três lacunas que bloqueavam têm correcção, por lançar. Do lado do Ondjango faltam o limitador de taxa e métricas |
 
 ## O que está portado
 
@@ -51,15 +52,15 @@ O Ondjango segue **uma** versão do Seiva e **uma** da Ayize, escritas em `versi
 | `pkgs/ondjango_http` | `seiva-http` e `#[seiva::controller]`: autenticação, permissões, validação, RFC 9457, cabeçalhos de segurança |
 | `pkgs/ondjango_openapi` | `seiva-openapi` |
 | `pkgs/ondjango_store` | `seiva-ports` e `seiva-events`: unidade de trabalho, outbox, inbox, relay, dead letters |
+| `pkgs/ondjango_postgres` | `seiva-data-sqlx`: o mesmo store sobre PostgreSQL |
 | `shop/inventory_*`, `shop/orders_*` | `examples/shop/{inventory,orders}`, um pacote por camada |
 | `apps/shop_api` | `apps/shop-api`, com o relay ligado |
 | `lint.az` | a regra de camadas do `seiva lint`, escrita em Ayize |
 | `adr.az` | confirma que o índice das decisões diz o mesmo que os ficheiros |
 | `versions.az` | confirma que todas as versões são as de `versions.env` |
 
-**Não portado:** limitador de taxa, `/docs` e consola de administração, bases de dados
-(o store é em memória), gRPC, métricas e traces, CLI, os módulos `catalog`, `payments` e
-`notifications`, e os restantes crates.
+**Não portado:** limitador de taxa, `/docs` e consola de administração, gRPC, métricas e
+traces, CLI, os módulos `catalog`, `payments` e `notifications`, e os restantes crates.
 
 ## Correr
 
@@ -67,6 +68,15 @@ Precisa da [Ayize 0.53.0](https://github.com/angolardevops/ayize/releases/tag/v0
 
 ```sh
 cd apps/shop_api && ayize run      # http://127.0.0.1:8090, token: shop-token
+```
+
+Assim, os dados ficam em memória. Para os guardar em PostgreSQL, aplica a migração uma vez e
+indica a base de dados:
+
+```sh
+export DATABASE_URL=postgres://user:password@localhost:5432/shop
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -1 -f pkgs/ondjango_postgres/migrations/0001_store.sql
+cd apps/shop_api && ayize run
 ```
 
 Todos os portões:
@@ -84,7 +94,13 @@ git clone https://github.com/ngolacloud/seiva ../seiva
 RUST=../seiva/target/release/shop-api ./check.sh
 ```
 
-Sem `RUST`, o `check.sh` corre tudo menos a paridade, e di-lo. As diferenças aceites
+Com o PostgreSQL, que precisa do `psql` e de uma base de dados que os testes **esvaziam**:
+
+```sh
+TEST_DATABASE_URL=postgres://user@localhost/ondjango_test ./check.sh
+```
+
+Sem `RUST` ou sem `TEST_DATABASE_URL`, o `check.sh` corre o resto e diz o que saltou. As diferenças aceites
 estão em `parity/known.json`, cada uma com a razão. Uma diferença nova falha, e uma que
 deixe de existir também, para a lista não envelhecer.
 

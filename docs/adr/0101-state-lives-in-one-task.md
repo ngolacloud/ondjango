@@ -16,7 +16,7 @@ O `http.serve` dá a cada ligação uma tarefa com ambiente próprio, e pelos ca
 
 ## Estado da implementação
 
-Construído (`ondjango_store.serve`). Nos testes usa-se o store directamente, sem tarefa.
+Construído (`ondjango_store.serve`). Com PostgreSQL, várias tarefas servem a mesma fila, cada uma com a sua ligação ([ADR 0030](0030-pluggable-data-layer.md)). Nos testes usa-se o store directamente, sem tarefa.
 
 ## Consequências
 

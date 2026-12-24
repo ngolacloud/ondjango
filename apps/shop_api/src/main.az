@@ -2,13 +2,16 @@
 //
 // SHOP_API_ADDR   bind address (default 127.0.0.1:8090)
 // SHOP_API_RELAY  "off" leaves the outbox undelivered, as the Rust binary does
+// DATABASE_URL    keeps the data in PostgreSQL; without it, in memory
+// SHOP_API_DB_CONNECTIONS  how many connections to it (default 4)
 import shop
 import ondjango_http
 import ondjango_store
+import ondjango_postgres
 import context
 import os
 
-// These three must live here: `spawn` and `http.serve` only reach top-level functions
+// These four must live here: `spawn` and `http.serve` only reach top-level functions
 // of the main program.
 fn on_request(req, inbox) {
     return ondjango_http.handle(shop.compose(ondjango_store.remote(inbox), shop.tokens()), req)
@@ -18,22 +21,54 @@ fn relay(inbox) {
     ondjango_store.run_relay(ondjango_store.remote(inbox), shop.subscribers(), 0.02)
 }
 
-fn listen(addr, inbox, ctx, done) {
+fn database(address, inbox) {
+    match ondjango_postgres.store(address) {
+        Ok(db) => {
+            ondjango_store.serve(db, inbox)
+        }
+        // `main` has checked the address.
+        Err(why) => {
+            print(why)
+        }
+    }
+}
+
+fn listen(addr, inbox, ctx, done, stores) {
     done <- str(ondjango_http.listen(addr, on_request, inbox, ctx))
-    ondjango_store.stop(inbox)
+    for _i in 0..stores {
+        ondjango_store.stop(inbox)
+    }
+}
+
+fn setting(name: string, default: string) -> string {
+    let value = os.env(name)
+    return if value == nil || value == "" { default } else { value }
 }
 
 fn main() {
     shop.compose(ondjango_store.memory(), {}).build_all()?
-    let addr = os.env("SHOP_API_ADDR")
+    let address = os.env("DATABASE_URL")
+    let mut stores = 1
+    if address != nil {
+        ondjango_postgres.check(address)?
+        stores = setting("SHOP_API_DB_CONNECTIONS", "4").to_int()?
+        assert(stores > 0, "SHOP_API_DB_CONNECTIONS must be at least 1")
+    }
     let inbox = chan(1024)
     let done = chan(1)
     let ctx = context.with_signal(["INT", "TERM"])
-    spawn listen(if addr == nil { "127.0.0.1:8090" } else { addr }, inbox, ctx, done)
+    spawn listen(setting("SHOP_API_ADDR", "127.0.0.1:8090"), inbox, ctx, done, stores)
     if os.env("SHOP_API_RELAY") != "off" {
         spawn relay(inbox)
     }
-    ondjango_store.serve(ondjango_store.memory(), inbox)
+    if address == nil {
+        ondjango_store.serve(ondjango_store.memory(), inbox)
+    } else {
+        for _i in 1..stores {
+            spawn database(address, inbox)
+        }
+        database(address, inbox)
+    }
     print("shop-api: stopped: ${<- done}")
     os.exit(0)
 }

@@ -17,7 +17,7 @@ Um orquestrador reinicia ou retira o serviço conforme estas respostas. Uma depe
 
 ## Estado da implementação
 
-As duas rotas existem e não pedem credencial, mas respondem sempre `200`: não há dependências para verificar, nem estado «a parar». **O limitador de taxa não existe**, ao contrário do Seiva, que o liga por omissão. O número de ligações é limitado a 1024.
+As duas rotas existem e não pedem credencial, mas respondem sempre `200`: **`/health/ready` ainda não consulta a base de dados** ([ADR 0030](0030-pluggable-data-layer.md)), nem há estado «a parar». **O limitador de taxa não existe**, ao contrário do Seiva, que o liga por omissão. O número de ligações é limitado a 1024.
 
 ## Consequências
 

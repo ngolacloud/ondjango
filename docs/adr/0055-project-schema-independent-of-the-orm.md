@@ -14,7 +14,7 @@ O Seiva tem um ficheiro que descreve as bases de dados do projecto, seja qual fo
 
 ## Estado da implementação
 
-Nada construído: não há base de dados.
+`DATABASE_URL` e `migrations/` existem desde o [ADR 0030](0030-pluggable-data-layer.md). O resto não.
 
 ## Consequências
 

@@ -1,12 +1,50 @@
-// The composition without a socket: requests go straight to `ondjango_http.handle`, over
-// the in-memory store. The twin of `apps/shop-api/tests/*_e2e.rs`.
+// The composition without a socket: requests go straight to `ondjango_http.handle`. Over
+// the in-memory store, or over the PostgreSQL in TEST_DATABASE_URL, which the tests EMPTY
+// and which `check.sh` creates. The twin of `apps/shop-api/tests/*_e2e.rs`.
 import shop
 import ondjango_contract
 import ondjango_http
 import ondjango_store
+import ondjango_postgres
 import inventory_domain
 import inventory_facade
 import orders_domain
+import json
+import os
+
+fn fresh_store() {
+    let address = os.env("TEST_DATABASE_URL")
+    if address == nil {
+        return ondjango_store.memory()
+    }
+    let db = database(address)
+    assert(is_ok(db.ask("TRUNCATE ondjango.tables, ondjango.rows, ondjango.outbox, ondjango.dead_letters", [])), "emptied")
+    return db
+}
+
+fn database(address) {
+    match ondjango_postgres.store(address) {
+        Ok(db) => {
+            return db
+        }
+        Err(why) => {
+            assert(false, why)
+        }
+    }
+}
+
+fn answer(store, op, arg) {
+    return ondjango_store.answered(store.call(op, arg))
+}
+
+/// What waits in the outbox, without keeping the relay from it.
+fn pending(store) {
+    let events = answer(store, "outbox", 100)
+    if os.env("TEST_DATABASE_URL") != nil {
+        store.ask("UPDATE ondjango.outbox SET leased_until = '-infinity'", [])
+    }
+    return events
+}
 
 fn send(store, verb, path, body, headers) {
     let h = {"authorization": "Bearer shop-token"}
@@ -30,7 +68,7 @@ fn order(qty) {
 }
 
 fn stocked(qty) {
-    let store = ondjango_store.memory()
+    let store = fresh_store()
     let r = post(store, "/v1/inventories/receive", "{\"product_id\":\"42\",\"qty\":${qty}}")
     assert(r["status"] == 200, "stock seeded")
     return store
@@ -38,7 +76,7 @@ fn stocked(qty) {
 
 fn relay(store) {
     // The stock movements are events too, with nobody listening: count the orders.
-    let orders = store.call("outbox", 100).filter(fn(e) => e["topic"] == "orders.placed.v1").len()
+    let orders = pending(store).filter(fn(e) => e["topic"] == "orders.placed.v1").len()
     ondjango_store.drain(store, shop.subscribers(), 3, 0.0)
     return orders
 }
@@ -148,7 +186,7 @@ fn as_tenant(store, tenant) {
 }
 
 fn test_a_tenant_never_sees_the_orders_of_another() {
-    let store = ondjango_store.memory()
+    let store = fresh_store()
     let alpha = as_tenant(store, "alpha")
     let beta = as_tenant(store, "beta")
     let placed = alpha("POST", "/v1/orders/place", order(1))["body"]
@@ -162,7 +200,7 @@ fn test_a_tenant_never_sees_the_orders_of_another() {
 }
 
 fn test_reading_without_a_tenant_is_refused() {
-    let homeless = as_tenant(ondjango_store.memory(), nil)
+    let homeless = as_tenant(fresh_store(), nil)
     for path in ["/v1/orders", "/v1/orders/1"] {
         let r = homeless("GET", path, nil)
         assert(r["status"] == 422 && r["body"]["detail"] == "caller has no tenant", path)
@@ -171,7 +209,7 @@ fn test_reading_without_a_tenant_is_refused() {
 
 // ── unit of work ──
 fn test_each_scope_has_its_own_rows() {
-    let store = ondjango_store.memory()
+    let store = fresh_store()
     let uow = ondjango_store.unit_of_work(store)
     // The last two would share a name if tenant and table were only glued together.
     let places = [(ondjango_store.global_scope(), "t"), (ondjango_store.tenant("a")?, "t"), (ondjango_store.tenant("a")?, "b:t"), (ondjango_store.tenant("a:b")?, "t")]
@@ -187,7 +225,7 @@ fn test_each_scope_has_its_own_rows() {
 }
 
 fn test_a_subscriber_works_in_the_tenant_of_the_event() {
-    let store = ondjango_store.memory()
+    let store = fresh_store()
     let uow = ondjango_store.unit_of_work(store)
     let alpha = ondjango_store.tenant("alpha")?
     uow.transaction(alpha, fn(tx) => Ok(tx.publish("x", {"n": 1})))?
@@ -199,7 +237,7 @@ fn test_a_subscriber_works_in_the_tenant_of_the_event() {
 }
 
 fn test_a_failed_transaction_writes_nothing() {
-    let store = ondjango_store.memory()
+    let store = fresh_store()
     let r = ondjango_store.unit_of_work(store).transaction(ondjango_store.global_scope(), fn(tx) {
     tx.put("t", "k", {"n": 1})
     tx.publish("x", {})
@@ -207,11 +245,11 @@ fn test_a_failed_transaction_writes_nothing() {
 })
     assert(is_err(r), "the error comes back")
     assert(ondjango_store.begin(store, ondjango_store.global_scope()).get("t", "k") == nil, "no row")
-    assert(len(store.call("outbox", 10)) == 0, "no event")
+    assert(len(pending(store)) == 0, "no event")
 }
 
 fn test_a_concurrent_write_makes_the_transaction_run_again() {
-    let store = ondjango_store.memory()
+    let store = fresh_store()
     let runs = []
     let r = ondjango_store.unit_of_work(store).transaction(ondjango_store.global_scope(), fn(tx) {
     let row = tx.get("t", "k")
@@ -234,7 +272,7 @@ fn test_placing_an_order_reserves_stock_once() {
     let store = stocked(10)
     assert(post(store, "/v1/orders/place", order(3))["status"] == 200, "placed")
     assert(available(store) == 10, "nothing until the relay runs")
-    let event = store.call("outbox", 100).filter(fn(e) => e["topic"] == "orders.placed.v1")[0]
+    let event = pending(store).filter(fn(e) => e["topic"] == "orders.placed.v1")[0]
     assert(relay(store) == 1, "one order event")
     assert(available(store) == 7, "three reserved")
     // Redelivery of the very same event.
@@ -248,7 +286,7 @@ fn test_an_order_beyond_the_stock_is_dead_lettered_whole() {
     assert(post(store, "/v1/orders/place", body)["status"] == 200, "placed")
     relay(store)
     assert(available(store) == 5, "the first line is not reserved on its own")
-    assert(len(store.call("dead_letters", nil)) == 1, "kept for an operator")
+    assert(len(answer(store, "dead_letters", nil)) == 1, "kept for an operator")
 }
 
 fn test_the_same_idempotency_key_places_one_order() {
@@ -259,4 +297,104 @@ fn test_the_same_idempotency_key_places_one_order() {
     assert(a["body"] == b["body"], "same answer")
     assert(send(store, "POST", "/v1/orders/place", order(2), key)["status"] == 409, "other content")
     assert(relay(store) == 1, "one event")
+}
+
+// ── a store that fails ──
+/// Applies the first commit and then loses the answer, as a broken connection does.
+struct Forgetful {
+    store: any
+    lost: any
+}
+
+impl Forgetful {
+    fn call(self, op: string, arg) {
+        let result = self.store.call(op, arg)
+        if op == "commit" && len(self.lost) == 0 {
+            self.lost.push(op)
+            return Err("connection lost")
+        }
+        return result
+    }
+}
+
+fn test_a_delivery_whose_commit_answer_is_lost_happens_once() {
+    let store = stocked(10)
+    post(store, "/v1/orders/place", order(4))
+    let shaky = Forgetful { store: store, lost: [] }
+    ondjango_store.drain(ondjango_store.patient(shaky), shop.subscribers(), 3, 0.0)
+    assert(len(shaky.lost) == 1, "the answer was lost once")
+    assert(available(store) == 6, "reserved once, not twice")
+    assert(len(answer(store, "dead_letters", nil)) == 0, "and not taken for a failure")
+}
+
+fn test_what_a_caller_writes_comes_back_unchanged() {
+    let store = fresh_store()
+    let nul = "\\u0000"
+    let body = "{\"customer\":\"Zé ${nul} \\\"x\\\" \\\\ 🎉\",\"lines\":[{\"product_id\":\"42\",\"qty\":1}]}"
+    let placed = post(store, "/v1/orders/place", body)
+    assert(placed["status"] == 200, "accepted: ${placed}")
+    let read = send(store, "GET", "/v1/orders/${placed["body"]["id"]}", nil, {})
+    assert(read["body"] == placed["body"], "and read back the same")
+}
+
+// ── PostgreSQL ──
+fn test_a_database_address_is_read_in_full_or_refused() {
+    let full = ondjango_postgres.options("postgres://a%40b:p%3As@db.local:6543/my%20db?sslmode=require")?
+    assert(full["user"] == "a@b" && full["password"] == "p:s" && full["database"] == "my db", "decoded: ${full}")
+    assert(full["host"] == "db.local" && full["port"] == 6543 && full["sslmode"] == "require", "and the rest")
+    assert(full["read_timeout_ms"] > 0 && full["connect_timeout_ms"] > 0, "never waits for ever")
+    for bad in ["", "mysql://a@h/d", "postgres://h/d", "postgres://a@h", "postgres://a@h/", "postgres://a@h:x/d", "postgres://a@h/d?sslmod=require"] {
+        match ondjango_postgres.options(bad) {
+            Ok(_) => {
+                assert(false, "accepted `${bad}`")
+            }
+            Err(_) => {
+            }
+        }
+    }
+}
+
+fn test_only_an_answer_counts_as_a_refusal() {
+    assert(ondjango_postgres.is_refusal("E0536: Postgres ERROR [22P05]: bad"), "bad data")
+    for why in ["E0536: failed to fill whole buffer", "E0536: Postgres ERROR [40P01]: deadlock", "E0536: Postgres ERROR [57P01]: shutting down", "E0536: Postgres ERROR [55P03]: lock"] {
+        assert(!ondjango_postgres.is_refusal(why), why)
+    }
+}
+
+/// These need the database; without one they say nothing, and `check.sh` says so.
+fn test_postgres_data_outlives_the_connection() {
+    let address = os.env("TEST_DATABASE_URL")
+    if address == nil {
+        return nil
+    }
+    assert(is_ok(ondjango_postgres.check(address)), "it has the migration")
+    let store = stocked(10)
+    let other = database(address)
+    assert(available(other) == 10, "another connection sees the stock")
+    // What a restart of the database does to the connections it had.
+    let killed = other.ask("SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid()", [])
+    assert(is_ok(killed), "cut")
+    assert(available(store) == 10, "a read connects again by itself")
+}
+
+fn test_postgres_leases_an_event_to_one_relay() {
+    if os.env("TEST_DATABASE_URL") == nil {
+        return nil
+    }
+    let store = stocked(10)
+    let other = database(os.env("TEST_DATABASE_URL"))
+    assert(len(answer(store, "outbox", 100)) == 1, "the first relay takes it")
+    assert(len(answer(other, "outbox", 100)) == 0, "the second does not")
+    store.ask("UPDATE ondjango.outbox SET leased_until = now() - interval '1 s'", [])
+    assert(len(answer(other, "outbox", 100)) == 1, "until the lease ends")
+}
+
+fn test_postgres_refusing_a_row_dead_letters_the_event() {
+    if os.env("TEST_DATABASE_URL") == nil {
+        return nil
+    }
+    let store = stocked(1)
+    let refused = fn(uow, _event) => uow.transaction(ondjango_store.global_scope(), fn(tx) => Ok(tx.put("t", json.parse("\"\\u0000\"")?, {})))
+    ondjango_store.drain(ondjango_store.patient(store), [ondjango_store.subscriber("bad", "inventory.received", refused)], 2, 0.0)
+    assert(len(answer(store, "dead_letters", nil)) == 1, "kept for an operator, and the relay goes on")
 }

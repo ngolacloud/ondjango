@@ -12,6 +12,15 @@ jobs:
   check:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: ondjango
+          POSTGRES_PASSWORD: ondjango
+          POSTGRES_DB: ondjango_test
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -U ondjango" --health-interval 2s --health-timeout 5s --health-retries 20
     steps:
       - uses: actions/checkout@v4
       - name: Read the versions
@@ -38,5 +47,7 @@ jobs:
         run: |
           (cd .seiva && cargo build --release --locked -p shop-api)
           mkdir -p oracle && cp .seiva/target/release/shop-api oracle/
-      - name: Every gate, parity included
+      - name: Every gate, parity and PostgreSQL included
+        env:
+          TEST_DATABASE_URL: postgres://ondjango:ondjango@127.0.0.1:5432/ondjango_test
         run: RUST=oracle/shop-api ./check.sh
