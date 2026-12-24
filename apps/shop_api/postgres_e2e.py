@@ -10,6 +10,7 @@ restart. A replica whose database is gone must say so and recover by itself. Tak
 45 s: the events the dead replica had taken wait for their lease.
 """
 import concurrent.futures as futures
+import contextlib
 import json
 import os
 import signal
@@ -27,10 +28,10 @@ PORTS = (8194, 8195)
 ORDERS, STOCK = 200, 1000
 
 
-def start(port):
+def start(port, **settings):
     # Every client here has the same address, so they would share one budget.
     env = {"ONDJANGO_RATE_LIMIT_MAX_REQUESTS": "0", "ONDJANGO_SHUTDOWN_DRAIN_SECS": "1",
-           **os.environ, "SHOP_API_ADDR": f"127.0.0.1:{port}"}
+           **os.environ, "SHOP_API_ADDR": f"127.0.0.1:{port}", **settings}
     log = open(os.path.join(os.environ.get("TMPDIR", "/tmp"), f"ondjango-e2e-{port}.log"), "a")
     child = subprocess.Popen([AYIZE, "run"], cwd=HERE, env=env, stdout=log, stderr=log)
     for _ in range(200):
@@ -83,18 +84,51 @@ def reaches(status, path="/health/ready"):
         time.sleep(0.1)
 
 
-def lose_the_database():
+@contextlib.contextmanager
+def no_database():
     parts = urllib.parse.urlsplit(URL)
     name, admin = parts.path[1:], parts._replace(path="/postgres").geturl()
     psql(f'ALTER DATABASE "{name}" ALLOW_CONNECTIONS false', admin)
     try:
         psql(f"SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity WHERE datname = '{name}'", admin)
-        reaches(503)
-        assert call(PORTS[0], "GET", "/health/live")[0] == 200, "alive without a database"
+        yield
     finally:
         psql(f'ALTER DATABASE "{name}" ALLOW_CONNECTIONS true', admin)
+
+
+def lose_the_database():
+    with no_database():
+        reaches(503)
+        assert call(PORTS[0], "GET", "/health/live")[0] == 200, "alive without a database"
     reaches(200)
     print("database lost: not ready, still alive, and ready again when it came back")
+
+
+def share_the_limit():
+    """400 requests at once, half to each replica: exactly LIMIT get through."""
+    limit, wrong_path = 60, "/nowhere"  # a 404 needs no database, only the limiter
+    children[:] = [start(p, ONDJANGO_RATE_LIMIT_MAX_REQUESTS=str(limit), ONDJANGO_RATE_LIMIT_SHARED="true") for p in PORTS]
+
+    def flood():
+        with futures.ThreadPoolExecutor(40) as pool:
+            got = list(pool.map(lambda i: call(PORTS[i % 2], "GET", wrong_path)[0], range(400)))
+        assert set(got) == {404, 429}, set(got)
+        return got.count(404)
+
+    served = flood()
+    assert served == limit, f"{served} requests got through a limit of {limit}"
+    # Without the database each replica is on its own, and quick about it. Fresh
+    # replicas, because these two remember that the client is over the limit.
+    for i, port in enumerate(PORTS):
+        children[i].kill()
+        children[i].wait()
+        children[i] = start(port, ONDJANGO_RATE_LIMIT_MAX_REQUESTS=str(limit), ONDJANGO_RATE_LIMIT_SHARED="true")
+    began = time.time()
+    with no_database():
+        served = flood()
+    assert served == 2 * limit, f"{served} requests got through two limits of {limit}"
+    assert time.time() - began < 10, "a lost database held the requests up"
+    print(f"one limit for two replicas: {limit} of 400; without the database, {limit} each")
 
 
 def available():
@@ -144,6 +178,10 @@ try:
     assert codes == [0, 0], f"a clean stop, not {codes}"
     children = [start(p) for p in PORTS]
     assert available() == want, "the stock outlived a restart"
+    for child in children:
+        child.kill()
+        child.wait()
+    share_the_limit()
     print(f"ok: {ORDERS} orders, each placed and reserved once, and kept")
 finally:
     for child in children:

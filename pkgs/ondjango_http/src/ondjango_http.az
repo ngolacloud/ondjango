@@ -18,6 +18,7 @@ struct App {
     tokens: any
     edge: any
     ping: any
+    limits: any
 }
 
 /// A module at its base path, built only when a request needs it: the app is composed
@@ -38,7 +39,13 @@ impl App {
     /// it reaches through `call`. `ping` is `fn() -> Result`: whether what the service
     /// cannot work without answers. Without an edge nothing is limited: only for tests.
     fn behind(self, edge, ping) {
-        return App { title: self.title, version: self.version, mounts: self.mounts, tokens: self.tokens, edge: edge, ping: ping }
+        return App { title: self.title, version: self.version, mounts: self.mounts, tokens: self.tokens, edge: edge, ping: ping, limits: self.limits }
+    }
+    /// The same app, whose limit is one for every replica that shares `limits`: it answers
+    /// `call("hit", (client, most, window_ms))` with the milliseconds to wait, or 0. When
+    /// it cannot answer, the request goes on: each replica still has its own limit.
+    fn sharing(self, limits) {
+        return App { title: self.title, version: self.version, mounts: self.mounts, tokens: self.tokens, edge: self.edge, ping: self.ping, limits: limits }
     }
     /// Builds every module. Call it once at boot, so a facade with a missing handler
     /// stops the service instead of failing its first request.
@@ -61,7 +68,7 @@ impl App {
 /// `tokens` maps the SHA-256 of a bearer token (`token_key`) to its Principal, so the
 /// lookup never compares the secret itself.
 fn app(title: string, version: string, mounts, tokens) {
-    return App { title: title, version: version, mounts: mounts, tokens: tokens, edge: nil, ping: nil }
+    return App { title: title, version: version, mounts: mounts, tokens: tokens, edge: nil, ping: nil, limits: nil }
 }
 
 fn token_key(token: string) -> string {
@@ -181,6 +188,17 @@ fn readiness(app) -> string {
     return app.edge.call("checked", is_ok(answer))?
 }
 
+/// 0, or the seconds this caller has to wait: by the limit of this process first, and
+/// then by the one the replicas share.
+fn limited(app, who) -> int {
+    let (wait, client, most, window_ms) = app.edge.call("admit", who)?
+    if wait > 0 || most == 0 || app.limits == nil {
+        return wait
+    }
+    let left = unwrap_or(app.limits.call("hit", (client, most, window_ms)), 0)
+    return if left > 0 { app.edge.call("exhausted", (client, left))? } else { 0 }
+}
+
 fn handle(app, req) {
     let path = req["path"]
     let inbound = req["headers"].get("x-request-id")
@@ -203,7 +221,7 @@ fn handle(app, req) {
     let caller = authenticate(app, req["headers"])
     if app.edge != nil {
         let tenant = match caller { Ok(p) => { p.tenant }, Err(_) => { nil } }
-        let wait = app.edge.call("admit", (tenant, req.get("remote"), req["headers"].get("x-forwarded-for")))?
+        let wait = limited(app, (tenant, req.get("remote"), req["headers"].get("x-forwarded-for")))
         if wait > 0 {
             let out = render(ondjango_contract.too_many_requests("request rate limit exceeded").at(path, request_id), request_id)
             out["headers"]["Retry-After"] = str(wait)

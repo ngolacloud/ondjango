@@ -6,9 +6,9 @@ passa a ser em Ayize. Os que começam em 0100 são do Ondjango. O 0023 e os 0051
 
 | Estado | Quer dizer | Quantos |
 |---|---|---|
-| Aceite, construído | decidido, e o código está cá | 16 |
+| Aceite, construído | decidido, e o código está cá | 17 |
 | Aceite, construído em parte | decidido; o ADR diz o que falta | 10 |
-| Proposto | desenho por aprovar, sem código | 29 |
+| Proposto | desenho por aprovar, sem código | 28 |
 | Bloqueado pela Ayize | falta algo na linguagem ou na stdlib; o ADR diz o quê | 7 |
 | Não se aplica | só faz sentido em Rust | 1 |
 
@@ -18,7 +18,7 @@ O estado descreve o código em 2026-12-23, com a Ayize 0.53.0 e o Seiva 0.5.1. Q
 ## Por onde começar
 
 1. [ADR 0106](0106-contain-subscriber-errors.md): conter os erros dos subscritores, assim que houver versão da Ayize.
-2. [ADR 0015](0015-distributed-rate-limit.md): partilhar o limite de pedidos entre réplicas.
+2. [ADR 0027](0027-native-observability.md): métricas, o que falta para se poder operar o serviço.
 
 O que mais desbloqueava, do lado da Ayize: assinaturas RS256 e ES256, cifra autenticada, Argon2, e
 respostas enviadas aos poucos no `http.serve`.
@@ -41,7 +41,7 @@ respostas enviadas aos poucos no `http.serve`.
 | [0012](0012-cloud-native-health-and-limits.md) | Sondas de saúde e limites | Aceite, construído |
 | [0013](0013-admin-mutation-audit.md) | Auditoria das mutações | Proposto |
 | [0014](0014-supply-chain-audit-excluded-lockfiles.md) | Cadeia de fornecimento | Aceite, construído em parte |
-| [0015](0015-distributed-rate-limit.md) | Limitador de taxa partilhado | Proposto |
+| [0015](0015-distributed-rate-limit.md) | Limitador de taxa partilhado | Aceite, construído |
 | [0016](0016-dxjs-admin-console.md) | Consola em dxjs | Proposto |
 | [0017](0017-pluggable-password-hashing.md) | Hash de palavras-passe | Bloqueado pela Ayize |
 | [0018](0018-wire-ids-as-strings.md) | Identificadores como texto | Aceite, construído |
