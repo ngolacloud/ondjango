@@ -81,9 +81,9 @@ fn store(address: string) {
 /// that was given a database never falls back to memory.
 fn check(address: string) {
     let db = store(address)?
-    let found = db.ask("SELECT to_regprocedure('ondjango.commit(json,json,json)') IS NOT NULL", [])?
+    let found = db.ask("SELECT to_regprocedure('ondjango.commit(json,json,json,text)') IS NOT NULL", [])?
     if !found[0][0] {
-        return Err("the database has no ondjango schema: apply pkgs/ondjango_postgres/migrations")
+        return Err("the database has no ondjango schema, or an old one: apply pkgs/ondjango_postgres/migrations")
     }
     return Ok(nil)
 }
@@ -157,7 +157,7 @@ impl Postgres {
         let writes = tx["writes"].map(fn(w) => [w[0], w[1], json.to_string(w[2])])
         let events = tx["events"].map(fn(e) => [e[0], e[1], json.to_string(e[2])])
         // Never repeated here: when the answer is lost, so is whether it was applied.
-        let answer = self.ask("SELECT ondjango.commit($1::json, $2::json, $3::json)", [json.to_string(tx["reads"]), json.to_string(writes), json.to_string(events)])
+        let answer = self.ask("SELECT ondjango.commit($1::json, $2::json, $3::json, $4::text)", [json.to_string(tx["reads"]), json.to_string(writes), json.to_string(events), tx.get("trace")])
         return match answer { Ok(rows) => { Ok(rows[0][0]) }, Err(why) => { if why.contains("Postgres ERROR [40") { Ok("conflict") } else if is_refusal(why) { Ok("refused: ${why}") } else { Err(why) } } }
     }
     fn call(self, op: string, arg) {
@@ -186,20 +186,24 @@ impl Postgres {
             }
             "settle" => {
                 let (position, reason) = arg
-                self.ask_again("WITH gone AS (DELETE FROM ondjango.outbox WHERE position = $1::bigint RETURNING position, topic, tenant, data) INSERT INTO ondjango.dead_letters (position, topic, tenant, data, reason) SELECT position, topic, tenant, data, $2::text FROM gone WHERE $2::text IS NOT NULL", [position, reason])?
+                self.ask_again("WITH gone AS (DELETE FROM ondjango.outbox WHERE position = $1::bigint RETURNING position, topic, tenant, data, trace) INSERT INTO ondjango.dead_letters (position, topic, tenant, data, trace, reason) SELECT position, topic, tenant, data, trace, $2::text FROM gone WHERE $2::text IS NOT NULL", [position, reason])?
                 return Ok(nil)
             }
             "dead_letters" => {
-                let rows = self.ask_again("SELECT position, topic, tenant, data::text, reason FROM ondjango.dead_letters ORDER BY position", [])?
+                let rows = self.ask_again("SELECT position, topic, tenant, data::text, trace, reason FROM ondjango.dead_letters ORDER BY position", [])?
                 let out = []
                 for r in rows {
-                    out.push({"event": event_of(r)?, "reason": r[4]})
+                    out.push({"event": event_of(r)?, "reason": r[5]})
                 }
                 return Ok(out)
             }
             "ping" => {
                 self.ask_again("SELECT 1", [])?
                 return Ok(nil)
+            }
+            "backlog" => {
+                let rows = self.ask_again("SELECT count(*), coalesce(extract(epoch FROM clock_timestamp() - min(at)) * 1000, 0)::bigint, (SELECT count(*) FROM ondjango.dead_letters) FROM ondjango.outbox", [])?
+                return Ok((rows[0][0], rows[0][1], rows[0][2]))
             }
             _ => {
                 return Err("unknown operation `${op}`")
@@ -209,7 +213,7 @@ impl Postgres {
     /// The next events, in order, leased so that another replica does not take them too.
     /// If this one dies, they are free again when the lease ends.
     fn lease(self, limit: int) {
-        let rows = self.ask_again("WITH next AS (SELECT position FROM ondjango.outbox WHERE leased_until < now() ORDER BY position LIMIT $1::bigint FOR UPDATE SKIP LOCKED), leased AS (UPDATE ondjango.outbox o SET leased_until = now() + make_interval(secs => $2::int) FROM next WHERE o.position = next.position RETURNING o.position, o.topic, o.tenant, o.data::text AS data) SELECT position, topic, tenant, data FROM leased ORDER BY position", [limit, lease_secs()])?
+        let rows = self.ask_again("WITH next AS (SELECT position FROM ondjango.outbox WHERE leased_until < now() ORDER BY position LIMIT $1::bigint FOR UPDATE SKIP LOCKED), leased AS (UPDATE ondjango.outbox o SET leased_until = now() + make_interval(secs => $2::int) FROM next WHERE o.position = next.position RETURNING o.position, o.topic, o.tenant, o.data::text AS data, o.trace) SELECT position, topic, tenant, data, trace FROM leased ORDER BY position", [limit, lease_secs()])?
         let out = []
         for r in rows {
             out.push(event_of(r)?)
@@ -219,7 +223,7 @@ impl Postgres {
 }
 
 fn event_of(r) {
-    return Ok({"position": r[0], "id": "evt-${r[0]}", "topic": r[1], "tenant": r[2], "data": json.parse(r[3])?})
+    return Ok({"position": r[0], "id": "evt-${r[0]}", "topic": r[1], "tenant": r[2], "data": json.parse(r[3])?, "trace": r[4]})
 }
 
 // ── The shared rate limit ──────────────────────────────────────────────────

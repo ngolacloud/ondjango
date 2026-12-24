@@ -14,7 +14,7 @@ extensão OpenAPI `x-seiva-requires`: um cliente do Seiva funciona sem mudar nad
 O juiz é o Seiva em Rust: os dois serviços recebem os mesmos pedidos e têm de responder o
 mesmo.
 
-> **Ainda não serve para produção.** Não tem métricas, e um erro de execução num
+> **Ainda não serve para produção.** Um erro de execução num
 > subscritor pára a entrega de eventos ([ADR 0106](docs/adr/0106-contain-subscriber-errors.md)). O
 > `shop_api` é um exemplo, com um token escrito no código: não o exponhas na rede.
 
@@ -42,7 +42,7 @@ O Ondjango segue **uma** versão do Seiva e **uma** da Ayize, escritas em `versi
 | É correcta sob concorrência? | **Sim, no que se mediu.** 50 clientes, 300 unidades: exactamente 300 reservas e uma encomenda por chave, também com 8 núcleos no `main` |
 | Tem o desempenho do Rust e do Go? | **Não.** Nas rotas com lógica, 8 a 23 vezes menos pedidos/s na 0.53.0, e 2 a 6 vezes no `main` |
 | Tem o desempenho do Python? | **Na 0.53.0 não. No `main`, 0,6 a 1,4 vezes o Python**, conforme a rota e a ronda |
-| Está pronta para produção? | **Ainda não.** Do lado da Ayize, as três lacunas que bloqueavam têm correcção, por lançar. Do lado do Ondjango faltam métricas |
+| Está pronta para produção? | **Ainda não.** Do lado da Ayize, as três lacunas que bloqueavam têm correcção, por lançar. Do lado do Ondjango falta conter os erros dos subscritores, que espera por essa versão, e validar JWT |
 
 ## O que está portado
 
@@ -53,6 +53,7 @@ O Ondjango segue **uma** versão do Seiva e **uma** da Ayize, escritas em `versi
 | `pkgs/ondjango_openapi` | `seiva-openapi` |
 | `pkgs/ondjango_store` | `seiva-ports` e `seiva-events`: unidade de trabalho, outbox, inbox, relay, dead letters |
 | `pkgs/ondjango_edge` | de `seiva-http` e `seiva-server`: limitador de taxa, prontidão e paragem |
+| `pkgs/ondjango_metrics` | `seiva-observability`: `/metrics` em formato Prometheus |
 | `pkgs/ondjango_postgres` | `seiva-data-sqlx`: o mesmo store sobre PostgreSQL; e o limite de pedidos partilhado entre réplicas (`seiva-ratelimit-redis`) |
 | `shop/inventory_*`, `shop/orders_*` | `examples/shop/{inventory,orders}`, um pacote por camada |
 | `apps/shop_api` | `apps/shop-api`, com o relay ligado |
@@ -60,7 +61,7 @@ O Ondjango segue **uma** versão do Seiva e **uma** da Ayize, escritas em `versi
 | `adr.az` | confirma que o índice das decisões diz o mesmo que os ficheiros |
 | `versions.az` | confirma que todas as versões são as de `versions.env` |
 
-**Não portado:** `/docs` e consola de administração, gRPC, métricas e
+**Não portado:** `/docs` e consola de administração, gRPC, envio de
 traces, CLI, os módulos `catalog`, `payments` e `notifications`, e os restantes crates.
 
 ## Correr
@@ -78,7 +79,8 @@ indica a base de dados:
 export DATABASE_URL=postgres://user:password@localhost:5432/shop
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -1 \
   -f pkgs/ondjango_postgres/migrations/0001_store.sql \
-  -f pkgs/ondjango_postgres/migrations/0002_rate_limits.sql
+  -f pkgs/ondjango_postgres/migrations/0002_rate_limits.sql \
+  -f pkgs/ondjango_postgres/migrations/0003_event_trace.sql
 cd apps/shop_api && ayize run
 ```
 

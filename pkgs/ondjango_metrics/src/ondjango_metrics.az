@@ -1,0 +1,167 @@
+// ondjango_metrics — what an operator needs to see, in the Prometheus text format.
+//
+// The state of ONE task. The others report to it without waiting for an answer
+// (`ondjango_store.Remote.tell`). The names and the buckets of the `seiva_` series are
+// Seiva's, so one dashboard reads both.
+//
+// Every label comes from a fixed set: the route is its template, never the path, and an
+// invented verb is `OTHER`. No tenant and no id, so the number of series is bounded.
+import time
+
+struct Metrics {
+    clock: any
+    in_flight: int
+    // `labels -> value`, with the labels as Prometheus writes them.
+    requests: any
+    rejected: any
+    durations: any
+    workers: any
+    sample: any
+    sampled: int
+}
+
+/// `clock` is `fn() -> milliseconds`.
+fn metrics_with(clock) {
+    return Metrics { clock: clock, in_flight: 0, requests: {}, rejected: {}, durations: {}, workers: {}, sample: nil, sampled: 0 }
+}
+
+fn metrics() {
+    return metrics_with(fn() => time.unix_millis())
+}
+
+/// The upper bounds of the latency buckets, in seconds.
+fn buckets() {
+    return [(0.001, "0.001"), (0.005, "0.005"), (0.01, "0.01"), (0.025, "0.025"), (0.05, "0.05"), (0.1, "0.1"), (0.25, "0.25"), (0.5, "0.5"), (1.0, "1"), (2.5, "2.5"), (5.0, "5"), (10.0, "10"), (16.0, "16")]
+}
+
+/// A sample older than this says nothing about now.
+fn stale_ms() -> int {
+    return 15000
+}
+
+fn method_label(method: string) -> string {
+    return if ["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS", "CONNECT", "TRACE"].contains(method) { method } else { "OTHER" }
+}
+
+fn add(counters, labels: string, n) {
+    counters[labels] = if labels in counters { counters[labels] + n } else { n }
+    return nil
+}
+
+fn family(out, name: string, kind: string, help: string) {
+    out.push("# HELP ${name} ${help}")
+    out.push("# TYPE ${name} ${kind}")
+    return nil
+}
+
+fn write(out, name: string, kind: string, help: string, counters) {
+    family(out, name, kind, help)
+    for (labels, value) in counters {
+        out.push("${name}{${labels}} ${value}")
+    }
+    return nil
+}
+
+impl Metrics {
+    fn finished(self, method: string, route: string, status: int, secs: float) {
+        self.in_flight -= 1
+        let where_ = "method=\"${method_label(method)}\",route=\"${route}\""
+        // The refusals of the framework, told apart: a caller held back is not one denied.
+        if [403, 429, 503, 504].contains(status) {
+            add(self.rejected, "${where_},status=\"${status}\"", 1)
+        }
+        let labels = "${where_},status=\"${status / 100}xx\""
+        add(self.requests, labels, 1)
+        if !(labels in self.durations) {
+            self.durations[labels] = {"sum": 0.0, "counts": buckets().map(fn(_b) => 0)}
+        }
+        let d = self.durations[labels]
+        d["sum"] += secs
+        for (i, bucket) in buckets().enumerate() {
+            let (bound, _name) = bucket
+            if secs <= bound {
+                // Only its own bucket: `render` adds them up.
+                d["counts"][i] += 1
+                break
+            }
+        }
+        return nil
+    }
+    fn passed(self, worker: string, processed: int, failed: int) {
+        if !(worker in self.workers) {
+            self.workers[worker] = [0, 0, 0]
+        }
+        let w = self.workers[worker]
+        w[0] += 1
+        w[1] += processed
+        w[2] += failed
+        return nil
+    }
+    fn render(self) -> string {
+        let out = []
+        write(out, "seiva_http_requests_total", "counter", "Requests answered, by route template and status class.", self.requests)
+        write(out, "seiva_http_requests_rejected_total", "counter", "Requests answered 403, 429, 503 or 504.", self.rejected)
+        family(out, "seiva_http_requests_in_flight", "gauge", "Requests being answered now.")
+        out.push("seiva_http_requests_in_flight ${self.in_flight}")
+        family(out, "seiva_http_request_duration_seconds", "histogram", "Time to answer a request.")
+        for (labels, d) in self.durations {
+            let mut below = 0
+            for (i, bucket) in buckets().enumerate() {
+                let (_bound, name) = bucket
+                below += d["counts"][i]
+                out.push("seiva_http_request_duration_seconds_bucket{${labels},le=\"${name}\"} ${below}")
+            }
+            out.push("seiva_http_request_duration_seconds_bucket{${labels},le=\"+Inf\"} ${self.requests[labels]}")
+            out.push("seiva_http_request_duration_seconds_sum{${labels}} ${d["sum"]}")
+            out.push("seiva_http_request_duration_seconds_count{${labels}} ${self.requests[labels]}")
+        }
+        for (i, name, help) in [(0, "passes", "Passes of a worker. One that stops growing is a worker that died."), (1, "processed", "Items a worker took."), (2, "errors", "Items a worker gave up on.")] {
+            let counters = {}
+            for (worker, w) in self.workers {
+                counters["worker=\"${worker}\""] = w[i]
+            }
+            write(out, "seiva_worker_${name}_total", "counter", help, counters)
+        }
+        // Without a recent answer these would be a lie, so only `store_up` stays.
+        let now_of = self.clock
+        let up = self.sample != nil && now_of() - self.sampled <= stale_ms()
+        family(out, "ondjango_store_up", "gauge", "Whether the store answered lately.")
+        out.push("ondjango_store_up ${if up { 1 } else { 0 }}")
+        if up {
+            for (name, help, value) in [("outbox_waiting", "Events not delivered yet.", self.sample[0]), ("outbox_oldest_seconds", "Age of the oldest of them.", self.sample[1] / 1000.0), ("dead_letters", "Events that no subscriber could take.", self.sample[2])] {
+                family(out, "ondjango_${name}", "gauge", help)
+                out.push("ondjango_${name} ${value}")
+            }
+        }
+        return "${out.join("\n")}\n"
+    }
+    fn call(self, op: string, arg) {
+        match op {
+            "started" => {
+                self.in_flight += 1
+                return Ok(nil)
+            }
+            "finished" => {
+                let (method, route, status, secs) = arg
+                return Ok(self.finished(method, route, status, secs))
+            }
+            "passed" => {
+                let (worker, processed, failed) = arg
+                return Ok(self.passed(worker, processed, failed))
+            }
+            // `(waiting, age of the oldest in milliseconds, dead)`, or nil: no answer.
+            "sample" => {
+                let now_of = self.clock
+                self.sample = arg
+                self.sampled = now_of()
+                return Ok(nil)
+            }
+            "render" => {
+                return Ok(self.render())
+            }
+            _ => {
+                return Err("unknown operation `${op}`")
+            }
+        }
+    }
+}

@@ -8,6 +8,7 @@ entry = "src/main.az"
 ondjango_contract = { path = "../../pkgs/ondjango_contract" }
 ondjango_store = { path = "../../pkgs/ondjango_store" }
 ondjango_edge = { path = "../../pkgs/ondjango_edge" }
+ondjango_metrics = { path = "../../pkgs/ondjango_metrics" }
 ondjango_postgres = { path = "../../pkgs/ondjango_postgres" }
 ondjango_openapi = { path = "../../pkgs/ondjango_openapi" }
 ondjango_http = { path = "../../pkgs/ondjango_http" }

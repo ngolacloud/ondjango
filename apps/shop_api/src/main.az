@@ -4,23 +4,28 @@
 // SHOP_API_RELAY  "off" leaves the outbox undelivered, as the Rust binary does
 // DATABASE_URL    keeps the data in PostgreSQL; without it, in memory
 // SHOP_API_DB_CONNECTIONS  how many connections to it (default 4)
+// ONDJANGO_METRICS_ADDR  serves /metrics there, to anyone: never a public address
 // ONDJANGO_…      the limiter and the shutdown: see `ondjango_edge.settings`
 import shop
 import ondjango_http
 import ondjango_store
 import ondjango_postgres
 import ondjango_edge
+import ondjango_metrics
+import http
+import log
 import context
 import os
 import time
 
-// These seven must live here: `spawn` and `http.serve` only reach top-level functions
+// These must live here: `spawn` and `http.serve` only reach top-level functions
 // of the main program.
 fn on_request(req, inboxes) {
-    let (inbox, edge_inbox, limits_inbox) = inboxes
-    let store = ondjango_store.remote(inbox)
-    let app = shop.compose(store, shop.tokens()).behind(ondjango_store.remote(edge_inbox), fn() => store.call("ping", nil))
-    return ondjango_http.handle(if limits_inbox == nil { app } else { app.sharing(ondjango_store.remote(limits_inbox)) }, req)
+    let (inbox, edge_inbox, limits_inbox, metrics_inbox) = inboxes
+    let store = ondjango_store.traced(ondjango_store.remote(inbox), ondjango_http.trace_of(req["headers"]))
+    let composed = shop.compose(store, shop.tokens()).behind(ondjango_store.remote(edge_inbox), fn() => store.call("ping", nil))
+    let limited = if limits_inbox == nil { composed } else { composed.sharing(ondjango_store.remote(limits_inbox)) }
+    return ondjango_http.handle(if metrics_inbox == nil { limited } else { limited.measured(ondjango_store.remote(metrics_inbox)) }, req)
 }
 
 fn edge(inbox) {
@@ -58,8 +63,40 @@ fn shutdown(signalled, serving, edge_inbox, drain_secs) {
     serving.cancel()
 }
 
-fn relay(inbox) {
-    ondjango_store.run_relay(ondjango_store.remote(inbox), shop.subscribers(), 0.02)
+fn relay(inbox, metrics_inbox) {
+    ondjango_store.run_relay(ondjango_store.remote(inbox), shop.subscribers(), 0.02, fn(taken, dead) {
+        if metrics_inbox != nil {
+            ondjango_store.remote(metrics_inbox).tell("passed", ("outbox", taken, dead))
+        }
+    })
+}
+
+fn metrics(inbox) {
+    ondjango_store.serve(ondjango_metrics.metrics(), inbox)
+}
+
+/// Asks the store how much waits, apart from the scrape: a database that hangs must not
+/// hide the metrics that would say so.
+fn sample(inbox, metrics_inbox) {
+    while true {
+        ondjango_store.remote(metrics_inbox).tell("sample", unwrap_or(ondjango_store.remote(inbox).call("backlog", nil), nil))
+        time.sleep(5)
+    }
+}
+
+fn on_scrape(req, metrics_inbox) {
+    if req["path"] != "/metrics" {
+        return {"status": 404, "body": ""}
+    }
+    return {"status": 200, "headers": {"Content-Type": "text/plain; version=0.0.4; charset=utf-8"}, "body": ondjango_store.remote(metrics_inbox).call("render", nil)?}
+}
+
+fn listen_metrics(addr, metrics_inbox, serving) {
+    let ended = http.serve(addr, on_scrape, {"args": [metrics_inbox], "ctx": serving, "max_conns": 16})
+    if is_err(ended) {
+        log.error("metrics: cannot serve", [("addr", addr), ("reason", str(ended))])
+        os.exit(1)
+    }
 }
 
 fn database(address, inbox) {
@@ -75,8 +112,9 @@ fn database(address, inbox) {
 }
 
 fn listen(addr, inboxes, serving, done, stores) {
-    let (inbox, _edge, _limits) = inboxes
-    done <- str(ondjango_http.listen(addr, on_request, inboxes, serving))
+    let (inbox, _edge, _limits, _metrics) = inboxes
+    let ended = ondjango_http.listen(addr, on_request, inboxes, serving)
+    done <- (is_ok(ended), str(ended))
     for _i in 0..stores {
         ondjango_store.stop(inbox)
     }
@@ -111,11 +149,18 @@ fn main() {
             spawn limits(address, limits_inbox)
         }
     }
+    let metrics_addr = setting("ONDJANGO_METRICS_ADDR", "")
+    let metrics_inbox = if metrics_addr == "" { nil } else { chan(1024) }
+    if metrics_inbox != nil {
+        spawn metrics(metrics_inbox)
+        spawn sample(inbox, metrics_inbox)
+        spawn listen_metrics(metrics_addr, metrics_inbox, serving)
+    }
     spawn edge(edge_inbox)
     spawn shutdown(context.with_signal(["INT", "TERM"]), serving, edge_inbox, settings.drain_secs)
-    spawn listen(setting("SHOP_API_ADDR", "127.0.0.1:8090"), (inbox, edge_inbox, limits_inbox), serving, done, stores)
+    spawn listen(setting("SHOP_API_ADDR", "127.0.0.1:8090"), (inbox, edge_inbox, limits_inbox, metrics_inbox), serving, done, stores)
     if os.env("SHOP_API_RELAY") != "off" {
-        spawn relay(inbox)
+        spawn relay(inbox, metrics_inbox)
     }
     if address == nil {
         ondjango_store.serve(ondjango_store.memory(), inbox)
@@ -125,6 +170,7 @@ fn main() {
         }
         database(address, inbox)
     }
-    print("shop-api: stopped: ${<- done}")
-    os.exit(0)
+    let (well, how) = <- done
+    print("shop-api: stopped: ${how}")
+    os.exit(if well { 0 } else { 1 })
 }
