@@ -17,7 +17,7 @@ Dois projectos que dizem ter o mesmo contrato divergem se ninguém os comparar.
 
 ## Estado da implementação
 
-Construído: 52 verificações, 43 iguais, 9 diferenças declaradas. A CI compila o `shop-api` do Seiva num commit fixo e corre a paridade em cada PR.
+Construído: 53 verificações, 44 iguais, 9 diferenças declaradas. A CI compila o `shop-api` do Seiva num commit fixo e corre a paridade em cada PR.
 
 ## Consequências
 

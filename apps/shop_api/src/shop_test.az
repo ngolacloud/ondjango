@@ -6,6 +6,7 @@ import ondjango_contract
 import ondjango_http
 import ondjango_store
 import ondjango_postgres
+import ondjango_edge
 import inventory_domain
 import inventory_facade
 import orders_domain
@@ -297,6 +298,136 @@ fn test_the_same_idempotency_key_places_one_order() {
     assert(a["body"] == b["body"], "same answer")
     assert(send(store, "POST", "/v1/orders/place", order(2), key)["status"] == 409, "other content")
     assert(relay(store) == 1, "one event")
+}
+
+// ── limiter and probes ──
+fn limits(max_requests, trust) {
+    return ondjango_edge.settings(fn(name) => {"ONDJANGO_RATE_LIMIT_MAX_REQUESTS": str(max_requests), "ONDJANGO_TRUST_FORWARDED_FOR": str(trust)}.get(name))?
+}
+
+/// An edge on a clock that only moves when the test moves it, in milliseconds.
+fn edge_at(clock, max_requests, tracked) {
+    return ondjango_edge.edge_with(limits(max_requests, false), fn() => clock[0], tracked)
+}
+
+fn test_the_limit_is_per_client_and_per_window() {
+    let clock = [5000]
+    let edge = edge_at(clock, 2, 1000)
+    assert(edge.admit("a") == 0 && edge.admit("a") == 0, "two fit")
+    clock[0] += 20500
+    assert(edge.admit("a") == 40, "the third waits for the window to end, in whole seconds")
+    assert(edge.admit("a") == 40, "and insisting changes nothing")
+    assert(edge.admit("b") == 0, "another client has its own")
+    clock[0] += 39499
+    assert(edge.admit("a") == 1, "one millisecond early is early")
+    clock[0] += 1
+    assert(edge.admit("a") == 0 && edge.admit("a") == 0 && edge.admit("a") == 60, "a full budget again, and no more")
+    clock[0] -= 100000
+    assert(edge.admit("a") == 60, "a clock set back gives nothing away, nor a longer wait")
+}
+
+fn test_a_window_survives_the_turn_of_the_table() {
+    let clock = [0]
+    let edge = edge_at(clock, 1, 1000)
+    clock[0] = 59000
+    assert(edge.admit("late") == 0, "just before the turn")
+    clock[0] = 61000
+    assert(edge.admit("other") == 0, "this one turns it")
+    assert(edge.admit("late") == 58, "and the first is still counted")
+}
+
+fn test_a_flood_of_clients_does_not_grow_the_table() {
+    let edge = edge_at([0], 1, 100)
+    for i in 0..1000 {
+        assert(edge.admit("c${i}") == 0, "a new client is served")
+        assert(len(edge.young) + len(edge.old) <= 100, "never more than it may remember")
+    }
+    assert(edge.admit("c999") > 0, "and the limit still applies")
+}
+
+fn test_who_a_budget_belongs_to() {
+    let direct = ondjango_edge.edge(limits(1, false))
+    let proxied = ondjango_edge.edge(limits(1, true))
+    assert(direct.client(nil, "10.0.0.1:5000", nil) == direct.client(nil, "10.0.0.1:6000", nil), "the port is not the client")
+    assert(direct.client(nil, "[::1]:5000", nil) == direct.client(nil, "[::1]:6000", nil), "nor in IPv6")
+    assert(direct.client(nil, "10.0.0.1:1", nil) != direct.client(nil, "10.0.0.2:1", nil), "the address is")
+    assert(direct.client("a", "10.0.0.1:1", nil) != direct.client("b", "10.0.0.1:1", nil), "and the tenant")
+    assert(direct.client(nil, "10.0.0.1:1", "6.6.6.6") == direct.client(nil, "10.0.0.1:1", nil), "nobody may just say who they are")
+    assert(proxied.client(nil, "10.0.0.1:1", "6.6.6.6, 7.7.7.7") == proxied.client(nil, "10.0.0.9:1", "7.7.7.7"), "behind a proxy, what the proxy wrote")
+}
+
+fn limited(max_requests, ping) {
+    return shop.compose(ondjango_store.memory(), shop.tokens()).behind(ondjango_edge.edge(limits(max_requests, false)), ping)
+}
+
+fn ask(app, path, token) {
+    return ondjango_http.handle(app, {"method": "GET", "path": path, "body": nil, "remote": "10.0.0.1:1", "headers": if token == nil { {} } else { {"authorization": "Bearer ${token}"} }})
+}
+
+fn test_the_limiter_answers_429_and_spares_the_probes() {
+    let app = limited(2, fn() => Ok(nil))
+    assert(ask(app, "/v1/orders", "shop-token")["status"] == 200, "one")
+    assert(ask(app, "/nowhere", "shop-token")["status"] == 404, "two: what is not found counts too")
+    let r = ask(app, "/v1/orders", "shop-token")
+    assert(r["status"] == 429 && r["body"]["type"] == "urn:seiva:rate-limit-exceeded", "three is refused")
+    assert(r["headers"]["Retry-After"] == "60" && r["body"]["request_id"] == r["headers"]["X-Request-Id"], "with when to come back")
+    for _i in 0..5 {
+        assert(ask(app, "/health/live", nil)["status"] == 200 && ask(app, "/health/ready", nil)["status"] == 200, "the probes never are")
+    }
+    assert(ask(app, "/v1/orders", "guess-1")["status"] == 401 && ask(app, "/v1/orders", "guess-2")["status"] == 401, "wrong tokens count")
+    assert(ask(app, "/v1/orders", "guess-3")["status"] == 429, "so they cannot be guessed at will")
+}
+
+fn test_a_check_that_hangs_is_a_no() {
+    let clock = [10000]
+    let edge = edge_at(clock, 0, 10)
+    assert(edge.readiness() == ("ready", true), "the first probe asks")
+    assert(edge.readiness() == ("ready", false), "the second does not wait for it")
+    clock[0] += 2000
+    assert(edge.readiness() == ("dependency-unready", false), "no answer by now is an answer, and nobody else gets stuck")
+    clock[0] += 18000
+    assert(edge.readiness() == ("dependency-unready", true), "much later, somebody asks again")
+    edge.call("checked", true)
+    assert(edge.readiness() == ("ready", false), "and it recovers")
+}
+
+fn test_a_slow_check_leaves_no_question_open() {
+    let clock = [10000]
+    let app = shop.compose(ondjango_store.memory(), {}).behind(edge_at(clock, 0, 10), fn() {
+        clock[0] += 5000
+        return Ok(nil)
+    })
+    assert(ask(app, "/health/ready", nil)["status"] == 200, "slow, but it answered")
+    clock[0] += 1999
+    assert(ask(app, "/health/ready", nil)["status"] == 200, "still good")
+    clock[0] += 1
+    assert(ask(app, "/health/ready", nil)["status"] == 200, "and the next one is asked, not presumed stuck")
+}
+
+fn test_readiness_follows_the_dependency_and_liveness_does_not() {
+    let up = [true]
+    let asked = []
+    let clock = [10000]
+    let edge = edge_at(clock, 0, 10)
+    let app = shop.compose(ondjango_store.memory(), {}).behind(edge, fn() {
+        asked.push(1)
+        return if up[0] { Ok(nil) } else { Err("down") }
+    })
+    for _i in 0..5 {
+        assert(ask(app, "/health/ready", nil)["status"] == 200, "ready")
+    }
+    assert(len(asked) == 1, "five probes, one question")
+    up[0] = false
+    clock[0] += 2000
+    let r = ask(app, "/health/ready", nil)
+    assert(r["status"] == 503 && r["body"] == {"status": "unready", "state": "dependency-unready"}, "not ready")
+    assert(ask(app, "/health/live", nil)["body"] == {"status": "live", "state": "ready"}, "but alive")
+    up[0] = true
+    clock[0] += 2000
+    assert(ask(app, "/health/ready", nil)["status"] == 200, "ready again by itself")
+    edge.call("drain", nil)
+    assert(ask(app, "/health/ready", nil)["body"] == {"status": "unready", "state": "draining"}, "no new traffic while stopping")
+    assert(ask(app, "/health/live", nil)["body"] == {"status": "live", "state": "draining"}, "and still alive")
 }
 
 // ── a store that fails ──

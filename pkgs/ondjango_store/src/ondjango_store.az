@@ -114,6 +114,9 @@ impl Memory {
             "dead_letters" => {
                 return self.dead
             }
+            "ping" => {
+                return nil
+            }
             _ => {
                 return nil
             }

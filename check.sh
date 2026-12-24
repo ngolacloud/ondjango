@@ -52,7 +52,7 @@ parity() { # [DATABASE_URL=…]
     ! curl -s -o /dev/null "http://$addr/" || { echo "$addr is already in use"; exit 1; }
   done
   SHOP_API_ADDR=$r "$RUST" 2>/dev/null & pids="$!"
-  (cd apps/shop_api && exec env "$@" SHOP_API_RELAY=off SHOP_API_ADDR=$a "$AYIZE" run) & pids="$pids $!"
+  (cd apps/shop_api && exec env "$@" ONDJANGO_SHUTDOWN_DRAIN_SECS=0 SHOP_API_RELAY=off SHOP_API_ADDR=$a "$AYIZE" run) & pids="$pids $!"
   for addr in $r $a; do
     for _ in $(seq 100); do curl -fs "http://$addr/health/live" >/dev/null && break; sleep 0.05; done
   done

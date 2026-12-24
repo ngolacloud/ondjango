@@ -1,0 +1,178 @@
+// ondjango_edge — what the service must remember between requests that is not data: how
+// much each client has asked for, and whether the service is ready.
+//
+// It is the state of ONE task, apart from the store's, so that a slow database never
+// holds up the limiter. The limit is per process: N replicas let N times as much through.
+import time
+
+struct Settings {
+    max_requests: int
+    window_secs: int
+    trust_forwarded_for: bool
+    drain_secs: int
+}
+
+/// 300 requests a minute for each client, as Seiva does.
+fn defaults() {
+    return Settings { max_requests: 300, window_secs: 60, trust_forwarded_for: false, drain_secs: 5 }
+}
+
+/// The settings in the environment, read by `env(name)`. A value that makes no sense
+/// stops the boot: a limit that quietly fell back would be noticed too late.
+///
+///   ONDJANGO_RATE_LIMIT_MAX_REQUESTS  0 turns the limiter off
+///   ONDJANGO_RATE_LIMIT_WINDOW_SECS
+///   ONDJANGO_TRUST_FORWARDED_FOR      `true` ONLY behind one trusted proxy
+///   ONDJANGO_SHUTDOWN_DRAIN_SECS      how long to serve after a stop signal
+fn settings(env) {
+    let base = defaults()
+    let number = fn(name, default, least) {
+        let raw = env(name)
+        if raw == nil || raw == "" {
+            return Ok(default)
+        }
+        let n = unwrap_or(raw.to_int(), -1)
+        return if n >= least { Ok(n) } else { Err("${name} must be a whole number, at least ${least}, not `${raw}`") }
+    }
+    let trust = env("ONDJANGO_TRUST_FORWARDED_FOR")
+    if trust != nil && !["", "true", "false"].contains(trust) {
+        return Err("ONDJANGO_TRUST_FORWARDED_FOR must be `true` or `false`, not `${trust}`")
+    }
+    return Ok(Settings { max_requests: number("ONDJANGO_RATE_LIMIT_MAX_REQUESTS", base.max_requests, 0)?, window_secs: number("ONDJANGO_RATE_LIMIT_WINDOW_SECS", base.window_secs, 1)?, trust_forwarded_for: trust == "true", drain_secs: number("ONDJANGO_SHUTDOWN_DRAIN_SECS", base.drain_secs, 0)? })
+}
+
+struct Edge {
+    settings: any
+    clock: any
+    tracked: int
+    // Two generations of `client -> [window start, count]`. Dropping the older one is how
+    // the table is swept: one step, however many clients there are.
+    young: any
+    old: any
+    turned: int
+    draining: bool
+    healthy: bool
+    checked: int
+    asking: bool
+}
+
+/// `clock` is `fn() -> milliseconds`; `tracked` is how many clients are remembered at most.
+fn edge_with(settings: Settings, clock, tracked: int) {
+    return Edge { settings: settings, clock: clock, tracked: tracked, young: {}, old: {}, turned: clock(), draining: false, healthy: true, checked: 0, asking: false }
+}
+
+fn edge(settings: Settings) {
+    return edge_with(settings, fn() => time.unix_millis(), 100000)
+}
+
+/// How long a check of the dependencies is good for, however often the probe is asked.
+fn check_ms() -> int {
+    return 2000
+}
+
+impl Edge {
+    /// Who the budget belongs to. Tenants behind one address have one each, and the
+    /// lengths keep two different clients from sharing a name.
+    fn client(self, tenant, remote, forwarded) -> string {
+        let mut address = if remote == nil { "unknown" } else { remote }
+        let port = address.split(":")
+        if len(port) > 1 {
+            address = address.slice(0, len(address) - len(port[len(port) - 1]) - 1)
+        }
+        // The last entry is the one the proxy wrote. A client can only add before it.
+        if self.settings.trust_forwarded_for && forwarded != nil {
+            let entries = forwarded.split(",")
+            let last = entries[len(entries) - 1].trim()
+            if last != "" {
+                address = last.slice(0, 64)
+            }
+        }
+        return if tenant == nil { "ip:${address}" } else { "tenant:${len(tenant)}:${tenant}:${address}" }
+    }
+    /// Counts one request. 0 lets it through; otherwise, the whole seconds to wait. A
+    /// refused request is not counted, so insisting does not make the wait longer.
+    fn admit(self, client: string) -> int {
+        if self.settings.max_requests == 0 {
+            return 0
+        }
+        let now_of = self.clock
+        let now = now_of()
+        let window = self.settings.window_secs * 1000
+        // Every window in `old` began before `turned`, so after one more they are over.
+        // A flood of clients turns the table early: the oldest are forgotten, and the
+        // limit keeps applying to all the others.
+        if now - self.turned >= window || len(self.young) >= self.tracked / 2 {
+            self.old = self.young
+            self.young = {}
+            self.turned = now
+        }
+        let mut seen = self.young.get(client)
+        if seen == nil {
+            seen = self.old.get(client)
+        }
+        if seen == nil || now - seen[0] >= window {
+            self.young[client] = [now, 1]
+            return 0
+        }
+        if seen[1] < self.settings.max_requests {
+            seen[1] += 1
+            return 0
+        }
+        // A clock set back must not stretch the wait beyond a window.
+        let left = window - (now - seen[0])
+        return ((if left > window { window } else { left }) + 999) / 1000
+    }
+    /// `(state, due)`. `due` asks the caller to check the dependencies and say what it
+    /// found with `checked`, which answers with the state then; meanwhile the others get the last answer. A check that takes
+    /// longer than its answer is good for is itself a no: a database that hangs says
+    /// nothing. It is asked again only much later, so that stuck checks do not pile up.
+    fn readiness(self) {
+        if self.draining {
+            return ("draining", false)
+        }
+        let now_of = self.clock
+        let now = now_of()
+        let age = now - self.checked
+        if self.asking && age >= check_ms() {
+            self.healthy = false
+        }
+        let due = age < 0 || age >= if self.asking { check_ms() * 10 } else { check_ms() }
+        if due {
+            self.checked = now
+            self.asking = true
+        }
+        return (self.state(), due)
+    }
+    fn state(self) -> string {
+        return if self.draining { "draining" } else if self.healthy { "ready" } else { "dependency-unready" }
+    }
+    fn call(self, op: string, arg) {
+        match op {
+            "admit" => {
+                let (tenant, remote, forwarded) = arg
+                return Ok(self.admit(self.client(tenant, remote, forwarded)))
+            }
+            "readiness" => {
+                return Ok(self.readiness())
+            }
+            "lifecycle" => {
+                return Ok(if self.draining { "draining" } else { "ready" })
+            }
+            "checked" => {
+                self.healthy = arg
+                self.asking = false
+                // Good from now on, not from when it was asked: it may have been slow.
+                let now_of = self.clock
+                self.checked = now_of()
+                return Ok(self.state())
+            }
+            "drain" => {
+                self.draining = true
+                return Ok(nil)
+            }
+            _ => {
+                return Err("unknown operation `${op}`")
+            }
+        }
+    }
+}

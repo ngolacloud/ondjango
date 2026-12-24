@@ -16,6 +16,8 @@ struct App {
     version: string
     mounts: any
     tokens: any
+    edge: any
+    ping: any
 }
 
 /// A module at its base path, built only when a request needs it: the app is composed
@@ -32,6 +34,12 @@ fn mount(version: string, name: string, build) {
 }
 
 impl App {
+    /// The same app with the limiter and the readiness of `edge` (`ondjango_edge`), which
+    /// it reaches through `call`. `ping` is `fn() -> Result`: whether what the service
+    /// cannot work without answers. Without an edge nothing is limited: only for tests.
+    fn behind(self, edge, ping) {
+        return App { title: self.title, version: self.version, mounts: self.mounts, tokens: self.tokens, edge: edge, ping: ping }
+    }
     /// Builds every module. Call it once at boot, so a facade with a missing handler
     /// stops the service instead of failing its first request.
     fn build_all(self) {
@@ -53,7 +61,7 @@ impl App {
 /// `tokens` maps the SHA-256 of a bearer token (`token_key`) to its Principal, so the
 /// lookup never compares the secret itself.
 fn app(title: string, version: string, mounts, tokens) {
-    return App { title: title, version: version, mounts: mounts, tokens: tokens }
+    return App { title: title, version: version, mounts: mounts, tokens: tokens, edge: nil, ping: nil }
 }
 
 fn token_key(token: string) -> string {
@@ -145,11 +153,32 @@ fn read_body(m, req) {
 }
 
 /// Authentication, guard and input. `Err` is a problem stamped with its location.
-fn admit(app, m, param, req, path: string) {
-    let principal = authenticate(app, req["headers"])?
+fn admit(caller, m, param, req, path: string) {
+    let principal = caller?
     ondjango_contract.require_permission(principal, m.requires)?
     let cmd = if param == nil { read_body(m, req)? } else { param }
     return Ok((ondjango_contract.ctx(principal, req["method"], path, req["headers"].get("idempotency-key")), cmd))
+}
+
+/// `ready`, or why not. It checks at most once every couple of seconds, whoever asks.
+fn readiness(app) -> string {
+    if app.edge == nil {
+        return "ready"
+    }
+    let (state, due) = app.edge.call("readiness", nil)?
+    if !due {
+        return state
+    }
+    let ping = app.ping
+    let answer = ping()
+    match answer {
+        Ok(_) => {
+        }
+        Err(why) => {
+            log.error("health: a dependency did not answer", [("reason", why)])
+        }
+    }
+    return app.edge.call("checked", is_ok(answer))?
 }
 
 fn handle(app, req) {
@@ -159,10 +188,27 @@ fn handle(app, req) {
     let verb = if req["method"] == "HEAD" { "GET" } else { req["method"] }
 
     if path == "/health/live" {
-        return respond(200, "application/json", {"status": "live", "state": "ready"}, request_id)
+        // Never a dependency: restarting the service does not bring a database back.
+        let state = if app.edge == nil { "ready" } else { app.edge.call("lifecycle", nil)? }
+        return respond(200, "application/json", {"status": "live", "state": state}, request_id)
     }
     if path == "/health/ready" {
-        return respond(200, "application/json", {"status": "ready", "state": "ready"}, request_id)
+        let state = readiness(app)
+        let ok = state == "ready"
+        return respond(if ok { 200 } else { 503 }, "application/json", {"status": if ok { "ready" } else { "unready" }, "state": state}, request_id)
+    }
+
+    // Everything but the probes counts, found or not. A credential that fails counts for
+    // the address: guessing tokens is what the limit is most needed for.
+    let caller = authenticate(app, req["headers"])
+    if app.edge != nil {
+        let tenant = match caller { Ok(p) => { p.tenant }, Err(_) => { nil } }
+        let wait = app.edge.call("admit", (tenant, req.get("remote"), req["headers"].get("x-forwarded-for")))?
+        if wait > 0 {
+            let out = render(ondjango_contract.too_many_requests("request rate limit exceeded").at(path, request_id), request_id)
+            out["headers"]["Retry-After"] = str(wait)
+            return out
+        }
     }
     if path == "/openapi.json" {
         let doc = ondjango_openapi.document(app.title, app.version, unwrap_or(app.build_all(), []).map(fn(b) => b.facade))
@@ -183,7 +229,7 @@ fn handle(app, req) {
             if param != nil && !ondjango_contract.is_u128(param) {
                 return respond(400, "text/plain; charset=utf-8", "Invalid URL: Cannot parse `id` with value `${param}` to a `u128`", request_id)
             }
-            match admit(app, m, param, req, path) {
+            match admit(caller, m, param, req, path) {
                 Err(p) => {
                     return render(p.at(path, request_id), request_id)
                 }
