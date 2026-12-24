@@ -239,16 +239,17 @@ struct Tx {
     reads: any
     writes: any
     events: any
+    faults: any
 }
 
 fn begin(store: Store, scope: Scope) {
-    return Tx { store: store, scope: scope, reads: [], writes: [], events: [] }
+    return Tx { store: store, scope: scope, reads: [], writes: [], events: [], faults: [] }
 }
 
 impl Tx {
     /// The same transaction seen from another scope: one commit, other rows.
     fn within(self, scope: Scope) {
-        return Tx { store: self.store, scope: scope, reads: self.reads, writes: self.writes, events: self.events }
+        return Tx { store: self.store, scope: scope, reads: self.reads, writes: self.writes, events: self.events, faults: self.faults }
     }
     /// The row under `key`, or nil. A transaction sees its own writes.
     fn get(self, name: string, key: string) {
@@ -274,12 +275,24 @@ impl Tx {
         return nil
     }
     /// Queues an event; it reaches the outbox only if the transaction commits. It carries
-    /// the tenant, so a subscriber can work in the same one.
-    fn publish(self, topic: string, data) {
-        self.events.push((topic, self.scope.tenant, data))
+    /// the tenant, so a subscriber can work in the same one. `event` is the contract
+    /// (`ondjango_contract.event`); data that breaks it makes the whole commit fail, so
+    /// nobody has to remember to look at an answer.
+    fn publish(self, event, data) {
+        match event.encode(data) {
+            Ok(body) => {
+                self.events.push((event.topic, self.scope.tenant, body))
+            }
+            Err(why) => {
+                self.faults.push(why)
+            }
+        }
         return nil
     }
     fn commit(self) -> string {
+        if len(self.faults) > 0 {
+            return "refused: ${self.faults[0]}"
+        }
         if len(self.writes) == 0 && len(self.events) == 0 {
             return "ok"
         }
@@ -358,24 +371,27 @@ fn joined(tx) {
 // ── Outbox relay ───────────────────────────────────────────────────────────
 struct Subscriber {
     id: string
-    topic: string
+    event: any
     handle: any
 }
 
 /// `handle` is `fn(uow, event) -> Result`; `uow` joins the delivery's transaction, and
-/// `event["tenant"]` is the publisher's tenant, or nil.
-fn subscriber(id: string, topic: string, handle) {
-    return Subscriber { id: id, topic: topic, handle: handle }
+/// `event["tenant"]` is the publisher's tenant, or nil. `event["data"]` has the shape
+/// that `published`, the event of the publisher's facade, declares: it is checked before.
+fn subscriber(id: string, published, handle) {
+    return Subscriber { id: id, event: published, handle: handle }
 }
 
 fn deliver(store: Store, sub, event) {
     let handle = sub.handle
+    let data = sub.event.decode(event["data"])?
+    let checked = {"id": event["id"], "topic": event["topic"], "tenant": event["tenant"], "data": data}
     return UnitOfWork { store: store, attempts: 50, refusals: "return" }.transaction(global_scope(), fn(tx) {
     let key = "${sub.id}:${event["id"]}"
     if tx.get("ondjango_inbox", key) != nil {
         return Ok("duplicate")
     }
-    let done = handle(joined(tx), event)
+    let done = handle(joined(tx), checked)
     if is_err(done) {
         return done
     }
@@ -391,7 +407,7 @@ fn drain(store: Store, subscribers, attempts: int, backoff_secs: float) -> int {
     let batch = answered(store.call("outbox", 100))
     for event in batch {
         let mut reason = nil
-        for sub in subscribers.filter(fn(s) => s.topic == event["topic"]) {
+        for sub in subscribers.filter(fn(s) => s.event.topic == event["topic"]) {
             let mut outcome = deliver(store, sub, event)
             let mut attempt = 1
             while is_err(outcome) && attempt < attempts {

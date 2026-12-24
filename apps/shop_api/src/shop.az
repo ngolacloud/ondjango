@@ -1,5 +1,6 @@
 // The shop composition, shared by the binary and the tests. Only this file knows that
 // an order placed reserves stock: the modules never import each other.
+import json
 import ondjango_contract
 import ondjango_http
 import ondjango_store
@@ -36,5 +37,23 @@ fn reserve_stock(uow, event) {
 }
 
 fn subscribers() {
-    return [ondjango_store.subscriber("inventory", orders_facade.placed_topic(), reserve_stock)]
+    return [ondjango_store.subscriber("inventory", orders_facade.placed(), reserve_stock)]
+}
+
+/// Builds everything once and returns the events this service publishes, by topic. A
+/// subscriber to one that nobody publishes would wait for ever, so it is an error.
+fn check(app, listeners) {
+    let events = ondjango_contract.catalogue(app.build_all()?.map(fn(b) => b.facade))?
+    for s in listeners {
+        if !(s.event.topic in events) {
+            return Err("subscriber `${s.id}`: nobody publishes `${s.event.topic}`")
+        }
+    }
+    return Ok(events)
+}
+
+/// The catalogue as text, one event per line: what `events.json` holds.
+fn published(events) -> string {
+    let lines = events.keys().sort().map(fn(topic) => "  ${json.to_string(topic)}: ${json.to_string(ondjango_contract.json_schema(events[topic].body))}")
+    return "{\n${lines.join(",\n")}\n}"
 }

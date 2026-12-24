@@ -48,7 +48,7 @@ O Ondjango segue **uma** versão do Seiva e **uma** da Ayize, escritas em `versi
 
 | Pacote | Equivalente em Rust |
 |---|---|
-| `pkgs/ondjango_contract` | `seiva-contract`, `#[seiva::facade]`, `WireSchema` |
+| `pkgs/ondjango_contract` | `seiva-contract`, `#[seiva::facade]`, `WireSchema`, `DomainEvent` |
 | `pkgs/ondjango_http` | `seiva-http` e `#[seiva::controller]`: autenticação, permissões, validação, RFC 9457, cabeçalhos de segurança |
 | `pkgs/ondjango_openapi` | `seiva-openapi` |
 | `pkgs/ondjango_store` | `seiva-ports` e `seiva-events`: unidade de trabalho, outbox, inbox, relay, dead letters |

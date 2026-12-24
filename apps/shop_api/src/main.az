@@ -74,7 +74,7 @@ fn setting(name: string, default: string) -> string {
 }
 
 fn main() {
-    shop.compose(ondjango_store.memory(), {}).build_all()?
+    shop.check(shop.compose(ondjango_store.memory(), {}), shop.subscribers())?
     let settings = ondjango_edge.settings(os.env)?
     let address = os.env("DATABASE_URL")
     let mut stores = 1

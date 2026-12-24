@@ -2,17 +2,17 @@
 // event it publishes.
 import ondjango_contract
 
-/// Topic of the event `place` publishes: `{id, customer, lines}`.
-fn placed_topic() -> string {
-    return "orders.placed.v1"
-}
-
 fn line_dto() {
     return ondjango_contract.t_record("LineDto", [("product_id", ondjango_contract.t_wire_id()), ("qty", ondjango_contract.t_u64())])
 }
 
 fn order_dto() {
     return ondjango_contract.t_record("OrderDto", [("id", ondjango_contract.t_wire_id()), ("customer", ondjango_contract.t_string()), ("lines", ondjango_contract.t_list(line_dto())), ("status", ondjango_contract.t_string())])
+}
+
+/// What `place` publishes.
+fn placed() {
+    return ondjango_contract.event("orders.placed.v1", ondjango_contract.t_record("OrderPlaced", [("id", ondjango_contract.t_wire_id()), ("customer", ondjango_contract.t_string()), ("lines", ondjango_contract.t_list(line_dto()))]))
 }
 
 fn validate_place(cmd) {
@@ -71,7 +71,7 @@ contract Orders {
 fn descriptor() {
     let place = ondjango_contract.t_record("PlaceOrder", [("customer", ondjango_contract.t_string()), ("lines", ondjango_contract.t_list(line_dto()))])
     let id = ondjango_contract.t_record("OrderId", [("id", ondjango_contract.t_u128())])
-    return ondjango_contract.facade("Orders", "v1", [ondjango_contract.method("place", "orders.manage", place, order_dto(), validate_place), ondjango_contract.method("get", "orders.read", id, order_dto(), nil), ondjango_contract.method("list", "orders.read", nil, ondjango_contract.t_list(order_dto()), nil)])
+    return ondjango_contract.facade("Orders", "v1", [ondjango_contract.method("place", "orders.manage", place, order_dto(), validate_place), ondjango_contract.method("get", "orders.read", id, order_dto(), nil), ondjango_contract.method("list", "orders.read", nil, ondjango_contract.t_list(order_dto()), nil)]).publishing(fn() => [placed()])
 }
 
 fn bind(service: Orders) {

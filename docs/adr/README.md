@@ -6,8 +6,8 @@ passa a ser em Ayize. Os que começam em 0100 são do Ondjango. O 0023 e os 0051
 
 | Estado | Quer dizer | Quantos |
 |---|---|---|
-| Aceite, construído | decidido, e o código está cá | 15 |
-| Aceite, construído em parte | decidido; o ADR diz o que falta | 11 |
+| Aceite, construído | decidido, e o código está cá | 16 |
+| Aceite, construído em parte | decidido; o ADR diz o que falta | 10 |
 | Proposto | desenho por aprovar, sem código | 29 |
 | Bloqueado pela Ayize | falta algo na linguagem ou na stdlib; o ADR diz o quê | 7 |
 | Não se aplica | só faz sentido em Rust | 1 |
@@ -18,7 +18,7 @@ O estado descreve o código em 2026-12-23, com a Ayize 0.53.0 e o Seiva 0.5.1. Q
 ## Por onde começar
 
 1. [ADR 0106](0106-contain-subscriber-errors.md): conter os erros dos subscritores, assim que houver versão da Ayize.
-2. [ADR 0046](0046-typed-event-contract.md): dar um esquema aos eventos.
+2. [ADR 0015](0015-distributed-rate-limit.md): partilhar o limite de pedidos entre réplicas.
 
 O que mais desbloqueava, do lado da Ayize: assinaturas RS256 e ES256, cifra autenticada, Argon2, e
 respostas enviadas aos poucos no `http.serve`.
@@ -71,7 +71,7 @@ respostas enviadas aos poucos no `http.serve`.
 | [0043](0043-append-only-audit.md) | Auditoria encadeada | Proposto |
 | [0044](0044-native-rls.md) | RLS do PostgreSQL | Proposto |
 | [0045](0045-egress-ssrf-guard.md) | Pedidos de saída guardados | Aceite, construído em parte |
-| [0046](0046-typed-event-contract.md) | O evento é um contrato publicado | Aceite, construído em parte |
+| [0046](0046-typed-event-contract.md) | O evento é um contrato publicado | Aceite, construído |
 | [0047](0047-mutual-tls.md) | TLS mútuo | Bloqueado pela Ayize |
 | [0048](0048-ai-gateway-and-llm-harness.md) | Gateway de IA | Proposto |
 | [0049](0049-envelope-encryption-kms.md) | Cifra com chave num guardião | Proposto |
