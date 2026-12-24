@@ -62,7 +62,7 @@ impl Memory {
         }
         for (topic, tenant, data) in tx["events"] {
             self.position += 1
-            self.outbox.push({"position": self.position, "id": "evt-${self.position}", "topic": topic, "tenant": tenant, "data": data})
+            self.outbox.push({"position": self.position, "id": "evt-${self.position}", "topic": topic, "tenant": tenant, "data": data, "trace": tx.get("trace"), "at": time.unix_millis()})
         }
         return "ok"
     }
@@ -117,6 +117,10 @@ impl Memory {
             "ping" => {
                 return nil
             }
+            "backlog" => {
+                let age = if len(self.outbox) == 0 { 0 } else { time.unix_millis() - self.outbox[0]["at"] }
+                return (len(self.outbox), age, len(self.dead))
+            }
             _ => {
                 return nil
             }
@@ -131,8 +135,11 @@ fn serve(store: Store, inbox) {
         if op == "stop" {
             return nil
         }
-        // A Result cannot cross a channel; a pair can.
-        reply <- match store.call(op, arg) { Ok(v) => { (v, nil) }, Err(why) => { (nil, why) } }
+        let answer = store.call(op, arg)
+        if reply != nil {
+            // A Result cannot cross a channel; a pair can.
+            reply <- match answer { Ok(v) => { (v, nil) }, Err(why) => { (nil, why) } }
+        }
     }
     return nil
 }
@@ -148,6 +155,11 @@ impl Remote {
         self.inbox <- (op, arg, reply)
         let (value, why) = <- reply
         return if why == nil { Ok(value) } else { Err(why) }
+    }
+    /// The same, for who has no use for the answer and does not wait for it.
+    fn tell(self, op: string, arg) {
+        self.inbox <- (op, arg, nil)
+        return nil
     }
 }
 
@@ -170,6 +182,25 @@ fn answered(result) {
         Err(why) => {
             assert(false, "the store did not answer: ${why}")
         }
+    }
+}
+
+/// The same store, whose events belong to `trace`, a W3C `traceparent` or nil.
+struct Traced {
+    store: any
+    trace: any
+}
+
+fn traced(store: Store, trace) {
+    return Traced { store: store, trace: trace }
+}
+
+impl Traced {
+    fn call(self, op: string, arg) {
+        if op == "commit" {
+            arg["trace"] = self.trace
+        }
+        return self.store.call(op, arg)
     }
 }
 
@@ -378,6 +409,8 @@ struct Subscriber {
 /// `handle` is `fn(uow, event) -> Result`; `uow` joins the delivery's transaction, and
 /// `event["tenant"]` is the publisher's tenant, or nil. `event["data"]` has the shape
 /// that `published`, the event of the publisher's facade, declares: it is checked before.
+/// `event["trace"]` is the `traceparent` of the request that published it, or nil; what
+/// the subscriber publishes belongs to the same trace.
 fn subscriber(id: string, published, handle) {
     return Subscriber { id: id, event: published, handle: handle }
 }
@@ -385,8 +418,8 @@ fn subscriber(id: string, published, handle) {
 fn deliver(store: Store, sub, event) {
     let handle = sub.handle
     let data = sub.event.decode(event["data"])?
-    let checked = {"id": event["id"], "topic": event["topic"], "tenant": event["tenant"], "data": data}
-    return UnitOfWork { store: store, attempts: 50, refusals: "return" }.transaction(global_scope(), fn(tx) {
+    let checked = {"id": event["id"], "topic": event["topic"], "tenant": event["tenant"], "data": data, "trace": event["trace"]}
+    return UnitOfWork { store: traced(store, event["trace"]), attempts: 50, refusals: "return" }.transaction(global_scope(), fn(tx) {
     let key = "${sub.id}:${event["id"]}"
     if tx.get("ondjango_inbox", key) != nil {
         return Ok("duplicate")
@@ -403,7 +436,9 @@ fn deliver(store: Store, sub, event) {
 /// Delivers one batch. An event whose subscriber keeps failing goes to the dead
 /// letters after `attempts`, so it does not hold up the ones behind it. The inbox
 /// entry commits with the effect, so a redelivery has none.
-fn drain(store: Store, subscribers, attempts: int, backoff_secs: float) -> int {
+/// Returns how many events it took, and how many of them became dead letters.
+fn drain(store: Store, subscribers, attempts: int, backoff_secs: float) {
+    let mut dead = 0
     let batch = answered(store.call("outbox", 100))
     for event in batch {
         let mut reason = nil
@@ -420,20 +455,26 @@ fn drain(store: Store, subscribers, attempts: int, backoff_secs: float) -> int {
                 }
                 Err(e) => {
                     reason = "${sub.id}: ${e}"
-                    log.error("outbox: event dead-lettered", [("event", event["id"]), ("reason", str(reason))])
+                    log.error("outbox: event dead-lettered", [("event", event["id"]), ("trace", str(event["trace"])), ("reason", str(reason))])
                 }
             }
         }
         answered(store.call("settle", (event["position"], reason)))
+        if reason != nil {
+            dead += 1
+        }
     }
-    return len(batch)
+    return (len(batch), dead)
 }
 
-/// Drains for ever, sleeping `idle_secs` when there is nothing to do.
-fn run_relay(store: Store, subscribers, idle_secs: float) {
+/// Drains for ever, sleeping `idle_secs` when there is nothing to do. `report` is
+/// `fn(taken, dead)`, called after each pass.
+fn run_relay(store: Store, subscribers, idle_secs: float, report) {
     let steady = patient(store)
     while true {
-        if drain(steady, subscribers, 3, 0.05) == 0 {
+        let (taken, dead) = drain(steady, subscribers, 3, 0.05)
+        report(taken, dead)
+        if taken == 0 {
             time.sleep(idle_secs)
         }
     }

@@ -25,6 +25,7 @@ AYIZE = sys.argv[1] if len(sys.argv) > 1 else "ayize"
 URL = os.environ["DATABASE_URL"]
 HERE = os.path.dirname(os.path.abspath(__file__))
 PORTS = (8194, 8195)
+METRICS = 8196
 ORDERS, STOCK = 200, 1000
 
 
@@ -77,6 +78,19 @@ def place(i):
     sys.exit(f"order {i} was never accepted")
 
 
+def metric(line):
+    """Whether the replica on PORTS[0] shows `line`, a whole series and its value."""
+    with urllib.request.urlopen(f"http://127.0.0.1:{METRICS}/metrics", timeout=5) as res:
+        return line in res.read().decode().splitlines()
+
+
+def shows(line):
+    deadline = time.time() + 25
+    while not metric(line):
+        assert time.time() < deadline, f"/metrics never showed {line}"
+        time.sleep(0.2)
+
+
 def reaches(status, path="/health/ready"):
     deadline = time.time() + 15
     while call(PORTS[0], "GET", path)[0] != status:
@@ -100,7 +114,14 @@ def lose_the_database():
     with no_database():
         reaches(503)
         assert call(PORTS[0], "GET", "/health/live")[0] == 200, "alive without a database"
+        # A failed handler is where a counter is most easily lost.
+        failed = [call(PORTS[0], "GET", "/v1/orders")[0] for _ in range(3)]
+        assert failed == [500] * 3, failed
+        assert metric('seiva_http_requests_total{method="GET",route="/v1/orders",status="5xx"} 3'), "500s not counted"
+        assert metric("seiva_http_requests_in_flight 0"), "a failed request is still in flight"
+        shows("ondjango_store_up 0")
     reaches(200)
+    shows("ondjango_store_up 1")
     print("database lost: not ready, still alive, and ready again when it came back")
 
 
@@ -135,7 +156,7 @@ def available():
     return call(PORTS[0], "POST", "/v1/inventories/available", {"id": 7})[1]["available"]
 
 
-children = [start(p) for p in PORTS]
+children = [start(PORTS[0], ONDJANGO_METRICS_ADDR=f"127.0.0.1:{METRICS}"), start(PORTS[1])]
 try:
     assert call(PORTS[0], "POST", "/v1/inventories/receive", {"product_id": "7", "qty": STOCK})[0] == 200
     with futures.ThreadPoolExecutor(40) as pool:

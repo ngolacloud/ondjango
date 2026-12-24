@@ -10,6 +10,7 @@ import json
 import hash
 import uuid
 import log
+import time
 
 struct App {
     title: string
@@ -19,6 +20,7 @@ struct App {
     edge: any
     ping: any
     limits: any
+    metrics: any
 }
 
 /// A module at its base path, built only when a request needs it: the app is composed
@@ -39,13 +41,17 @@ impl App {
     /// it reaches through `call`. `ping` is `fn() -> Result`: whether what the service
     /// cannot work without answers. Without an edge nothing is limited: only for tests.
     fn behind(self, edge, ping) {
-        return App { title: self.title, version: self.version, mounts: self.mounts, tokens: self.tokens, edge: edge, ping: ping, limits: self.limits }
+        return App { title: self.title, version: self.version, mounts: self.mounts, tokens: self.tokens, edge: edge, ping: ping, limits: self.limits, metrics: self.metrics }
     }
     /// The same app, whose limit is one for every replica that shares `limits`: it answers
     /// `call("hit", (client, most, window_ms))` with the milliseconds to wait, or 0. When
     /// it cannot answer, the request goes on: each replica still has its own limit.
     fn sharing(self, limits) {
-        return App { title: self.title, version: self.version, mounts: self.mounts, tokens: self.tokens, edge: self.edge, ping: self.ping, limits: limits }
+        return App { title: self.title, version: self.version, mounts: self.mounts, tokens: self.tokens, edge: self.edge, ping: self.ping, limits: limits, metrics: self.metrics }
+    }
+    /// The same app, which tells `metrics` (`ondjango_metrics`) of every request.
+    fn measured(self, metrics) {
+        return App { title: self.title, version: self.version, mounts: self.mounts, tokens: self.tokens, edge: self.edge, ping: self.ping, limits: self.limits, metrics: metrics }
     }
     /// Builds every module. Call it once at boot, so a facade with a missing handler
     /// stops the service instead of failing its first request.
@@ -68,7 +74,7 @@ impl App {
 /// `tokens` maps the SHA-256 of a bearer token (`token_key`) to its Principal, so the
 /// lookup never compares the secret itself.
 fn app(title: string, version: string, mounts, tokens) {
-    return App { title: title, version: version, mounts: mounts, tokens: tokens, edge: nil, ping: nil, limits: nil }
+    return App { title: title, version: version, mounts: mounts, tokens: tokens, edge: nil, ping: nil, limits: nil, metrics: nil }
 }
 
 fn token_key(token: string) -> string {
@@ -102,9 +108,10 @@ fn authenticate(app, headers) {
 }
 
 /// Finds the method behind `verb path`: `Ok((bound, method, route, param))`, or `Err`
-/// with the verbs the path does accept (empty: there is no such path).
+/// with `(verbs, template)`: what the path does accept (no verb: there is no such path).
 fn find_route(app, verb: string, path: string) {
     let allowed = []
+    let mut template = unmatched()
     for mounted in app.mounts {
         let base = mounted.base
         if path != base && !path.starts_with("${base}/") {
@@ -126,10 +133,45 @@ fn find_route(app, verb: string, path: string) {
                     return Ok((bound, m, route, param))
                 }
                 allowed.push(route["verb"])
+                template = route["path"]
             }
         }
     }
-    return Err(allowed)
+    return Err((allowed, template))
+}
+
+/// The route of a request for a path that does not exist: one name for all of them.
+fn unmatched() -> string {
+    return "<unmatched>"
+}
+
+/// What the metrics will say of a request. 500 until it has an answer: an error in a
+/// handler leaves no other trace here.
+struct Seen {
+    route: string
+    status: int
+}
+
+fn report(metrics, req, seen, began) {
+    metrics.tell("finished", (req["method"], seen.route, seen.status, began.elapsed().secs_f64()))
+}
+
+/// The W3C `traceparent` of the request, or nil when there is none or it is not one.
+fn trace_of(headers) {
+    let raw = headers.get("traceparent")
+    if raw == nil {
+        return nil
+    }
+    let parts = raw.split("-")
+    if len(parts) != 4 || parts[0] != "00" || len(parts[1]) != 32 || len(parts[2]) != 16 || len(parts[3]) != 2 {
+        return nil
+    }
+    for x in parts.join("").to_bytes() {
+        if !((x >= 48 && x <= 57) || (x >= 97 && x <= 102)) {
+            return nil
+        }
+    }
+    return if parts[1] == "0".repeat(32) || parts[2] == "0".repeat(16) { nil } else { raw }
 }
 
 fn read_body(m, req) {
@@ -200,6 +242,20 @@ fn limited(app, who) -> int {
 }
 
 fn handle(app, req) {
+    let seen = Seen { route: unmatched(), status: 500 }
+    if app.metrics == nil || req["path"].starts_with("/health") {
+        return answer(app, req, seen)
+    }
+    let began = time.Instant.now()
+    app.metrics.tell("started", nil)
+    // It runs even when a handler fails, so a 500 is counted like the rest.
+    defer report(app.metrics, req, seen, began)
+    let out = answer(app, req, seen)
+    seen.status = out["status"]
+    return out
+}
+
+fn answer(app, req, seen) {
     let path = req["path"]
     let inbound = req["headers"].get("x-request-id")
     let request_id = if inbound != nil && inbound != "" { inbound } else { uuid.v7().replace("-", "") }
@@ -223,18 +279,24 @@ fn handle(app, req) {
         let tenant = match caller { Ok(p) => { p.tenant }, Err(_) => { nil } }
         let wait = limited(app, (tenant, req.get("remote"), req["headers"].get("x-forwarded-for")))
         if wait > 0 {
+            if app.metrics != nil {
+                seen.route = if path == "/openapi.json" { path } else { match find_route(app, verb, path) { Ok(found) => { found[2]["path"] }, Err(why) => { why[1] } } }
+            }
             let out = render(ondjango_contract.too_many_requests("request rate limit exceeded").at(path, request_id), request_id)
             out["headers"]["Retry-After"] = str(wait)
             return out
         }
     }
     if path == "/openapi.json" {
+        seen.route = path
         let doc = ondjango_openapi.document(app.title, app.version, unwrap_or(app.build_all(), []).map(fn(b) => b.facade))
         return respond(200, "application/json", doc, request_id)
     }
 
     match find_route(app, verb, path) {
-        Err(allowed) => {
+        Err(why) => {
+            let (allowed, template) = why
+            seen.route = template
             if len(allowed) == 0 {
                 return respond(404, "text/plain", "", request_id)
             }
@@ -244,6 +306,7 @@ fn handle(app, req) {
         }
         Ok(found) => {
             let (bound, m, route, param) = found
+            seen.route = route["path"]
             if param != nil && !ondjango_contract.is_u128(param) {
                 return respond(400, "text/plain; charset=utf-8", "Invalid URL: Cannot parse `id` with value `${param}` to a `u128`", request_id)
             }

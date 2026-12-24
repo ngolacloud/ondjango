@@ -7,6 +7,7 @@ import ondjango_http
 import ondjango_store
 import ondjango_postgres
 import ondjango_edge
+import ondjango_metrics
 import inventory_domain
 import inventory_facade
 import orders_domain
@@ -560,6 +561,106 @@ fn test_readiness_follows_the_dependency_and_liveness_does_not() {
     edge.call("drain", nil)
     assert(ask(app, "/health/ready", nil)["body"] == {"status": "unready", "state": "draining"}, "no new traffic while stopping")
     assert(ask(app, "/health/live", nil)["body"] == {"status": "live", "state": "draining"}, "and still alive")
+}
+
+// ── metrics and traces ──
+/// Metrics in the same task as the test: telling is calling.
+struct Near {
+    metrics: any
+}
+
+impl Near {
+    fn tell(self, op: string, arg) {
+        self.metrics.call(op, arg)?
+        return nil
+    }
+}
+
+fn has(text, line) {
+    assert(text.lines().contains(line), "missing `${line}` in:\n${text}")
+}
+
+fn test_requests_are_counted_by_route_and_never_by_path() {
+    let m = ondjango_metrics.metrics()
+    let app = limited(5, fn() => Ok(nil)).measured(Near { metrics: m })
+    ask(app, "/v1/orders/1", "shop-token")
+    ask(app, "/v1/orders/2", "shop-token")
+    ask(app, "/secret/1", "shop-token")
+    ask(app, "/secret/\"2", "shop-token")
+    ask(app, "/v1/orders/place", "shop-token")
+    ask(app, "/v1/orders/3", "shop-token")
+    ask(app, "/health/ready", nil)
+    let text = m.render()
+    has(text, "seiva_http_requests_total{method=\"GET\",route=\"/v1/orders/{id}\",status=\"4xx\"} 4")
+    has(text, "seiva_http_requests_total{method=\"GET\",route=\"<unmatched>\",status=\"4xx\"} 2")
+    has(text, "seiva_http_requests_rejected_total{method=\"GET\",route=\"/v1/orders/{id}\",status=\"429\"} 1")
+    has(text, "seiva_http_requests_in_flight 0")
+    assert(!text.contains("secret") && !text.contains("2xx") && !text.contains("demo"), "no path, no probe, no tenant")
+}
+
+fn test_the_histogram_adds_up() {
+    let m = ondjango_metrics.metrics()
+    for secs in [0.0005, 0.001, 0.3, 99.0] {
+        m.call("started", nil)
+        m.call("finished", ("BREW", "/r", 200, secs))
+    }
+    let text = m.render()
+    for (le, n) in [("0.001", 2), ("0.25", 2), ("0.5", 3), ("16", 3), ("+Inf", 4)] {
+        has(text, "seiva_http_request_duration_seconds_bucket{method=\"OTHER\",route=\"/r\",status=\"2xx\",le=\"${le}\"} ${n}")
+    }
+    has(text, "seiva_http_request_duration_seconds_count{method=\"OTHER\",route=\"/r\",status=\"2xx\"} 4")
+}
+
+fn test_an_old_sample_is_not_shown_as_the_present() {
+    let clock = [50000]
+    let m = ondjango_metrics.metrics_with(fn() => clock[0])
+    has(m.render(), "ondjango_store_up 0")
+    m.call("sample", (3, 1500, 1))
+    has(m.render(), "ondjango_store_up 1")
+    has(m.render(), "ondjango_outbox_waiting 3")
+    has(m.render(), "ondjango_outbox_oldest_seconds 1.5")
+    has(m.render(), "ondjango_dead_letters 1")
+    clock[0] += 15001
+    assert(m.render().contains("ondjango_store_up 0") && !m.render().contains("outbox_waiting"), "the store stopped answering")
+    m.call("sample", nil)
+    has(m.render(), "ondjango_store_up 0")
+}
+
+fn test_the_store_says_how_much_waits() {
+    let store = stocked(5)
+    post(store, "/v1/orders/place", order(9))
+    time.sleep(0.02)
+    let (waiting, age, dead) = answer(store, "backlog", nil)
+    assert(waiting == 2 && age >= 20 && age < 60000 && dead == 0, "two events, for a moment: ${waiting} ${age} ${dead}")
+    let taken = ondjango_store.drain(store, shop.subscribers(), 1, 0.0)
+    assert(taken == (2, 1), "two taken, one of them dead")
+    assert(answer(store, "backlog", nil) == (0, 0, 1), "nothing waits")
+}
+
+fn test_only_a_traceparent_is_a_trace() {
+    let good = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"
+    assert(ondjango_http.trace_of({"traceparent": good}) == good, "a good one")
+    assert(ondjango_http.trace_of({}) == nil, "none")
+    for bad in ["", "x", "${good}-1", good.upper(), good.replace("00-0", "01-0"), "00-${"0".repeat(32)}-b7ad6b7169203331-01", "00-0af7651916cd43dd8448eb211c80319c-${"0".repeat(16)}-01", good.replace("b7", "b\n")] {
+        assert(ondjango_http.trace_of({"traceparent": bad}) == nil, "refused: ${bad}")
+    }
+}
+
+fn test_a_trace_follows_the_event_and_what_it_causes() {
+    let trace = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"
+    let store = stocked(10)
+    post(ondjango_store.traced(store, trace), "/v1/orders/place", order(1))
+    let seen = []
+    let spy = ondjango_store.subscriber("spy", orders_facade.placed(), fn(_uow, event) {
+        seen.push(event["trace"])
+        return Ok(nil)
+    })
+    ondjango_store.drain(store, [spy, shop.subscribers()[0]], 1, 0.0)
+    assert(seen == [trace], "the subscriber knows the request")
+    let caused = pending(store)
+    assert(len(caused) == 1 && caused[0]["topic"] == "inventory.reserved.v1" && caused[0]["trace"] == trace, "and so does what it published")
+    post(store, "/v1/orders/place", order(1))
+    assert(pending(store)[1]["trace"] == nil, "the next request does not inherit it")
 }
 
 // ── a store that fails ──
