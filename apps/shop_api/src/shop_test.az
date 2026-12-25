@@ -663,6 +663,72 @@ fn test_a_trace_follows_the_event_and_what_it_causes() {
     assert(pending(store)[1]["trace"] == nil, "the next request does not inherit it")
 }
 
+// ── a subscriber that raises ──
+/// Three events; `handle` gets the unit of work and the event of each.
+fn counting_to_three(handle) {
+    let store = fresh_store()
+    for n in 1..4 {
+        from_elsewhere(store, "test.counted.v1", {"n": n})
+    }
+    return (store, ondjango_store.subscriber("s", counted(), handle))
+}
+
+fn put_and(uow, event, then) {
+    return uow.transaction(ondjango_store.global_scope(), fn(tx) {
+    tx.put("seen", str(event["data"]["n"]), event["data"])
+    return then()
+})
+}
+
+fn seen_by(store) {
+    return ondjango_store.unit_of_work(store).read(ondjango_store.global_scope(), fn(tx) => tx.scan("seen")).map(fn(row) => row["n"])
+}
+
+fn test_a_subscriber_that_raises_loses_its_event_only() {
+    let runs = []
+    let (store, sub) = counting_to_three(fn(uow, event) => put_and(uow, event, fn() {
+        let n = event["data"]["n"]
+        runs.push(n)
+        return Ok(1 / (n - 2))
+    }))
+    let after = []
+    let other = ondjango_store.subscriber("other", counted(), fn(_uow, event) => Ok(after.push(event["data"]["n"])))
+    assert(ondjango_store.drain(store, [sub, other], 3, 0.0) == (3, 1), "three taken, one of them dead")
+    assert(runs == [1, 2, 2, 2, 3], "tried three times, and on to the next: ${runs}")
+    assert(seen_by(store) == [1, 3], "what it wrote before raising is not kept")
+    assert(after == [1, 2, 3], "the other subscriber gets every one")
+    let dead = answer(store, "dead_letters", nil)
+    assert(len(dead) == 1 && dead[0]["reason"].starts_with("s: ") && dead[0]["reason"].contains("division by zero"), "kept, with the reason: ${dead}")
+    assert(len(pending(store)) == 0, "nothing left behind")
+}
+
+fn test_a_subscriber_that_raises_once_works_the_second_time() {
+    let runs = []
+    let (store, sub) = counting_to_three(fn(uow, event) => put_and(uow, event, fn() {
+        runs.push(event["data"]["n"])
+        assert(len(runs) != 2, "not yet")
+        return Ok(nil)
+    }))
+    assert(ondjango_store.drain(store, [sub], 3, 0.0) == (3, 0), "none dead")
+    assert(runs == [1, 2, 2, 3] && seen_by(store) == [1, 2, 3], "each has its effect once")
+}
+
+fn for_ever(n) {
+    return for_ever(n + 1) + 1
+}
+
+fn test_no_reason_is_too_long_or_too_strange_to_keep() {
+    let (store, sub) = counting_to_three(fn(_uow, event) => match event["data"]["n"] {
+        1 => { for_ever(0) }
+        2 => { Err("a\u{0}b") }
+        _ => { Ok(nil) }
+    })
+    assert(ondjango_store.drain(store, [sub], 1, 0.0) == (3, 2), "two dead, and the third delivered")
+    let reasons = answer(store, "dead_letters", nil).map(fn(d) => d["reason"])
+    assert(len(reasons[0]) <= 2100 && reasons[0].contains("E0"), "cut, with its beginning: ${len(reasons[0])}")
+    assert(reasons[1] == "s: a?b", "PostgreSQL takes no NUL: ${reasons[1]}")
+}
+
 // ── a store that fails ──
 /// Applies the first commit and then loses the answer, as a broken connection does.
 struct Forgetful {

@@ -3,15 +3,16 @@
 //
 // WHY AN ACTOR. `http.serve` runs each connection in its own task with its own
 // environment, and only data crosses a channel. Shared state therefore lives in ONE
-// task that owns it. That task runs no module code: an uncaught error there would
-// take the whole service down (Ayize cannot contain an error inside a task), while an error in a
-// connection task becomes a 500 for that request alone.
+// task that owns it. That task runs no module code: an error there would take the whole
+// service down, and `task.guard` contains an error without undoing what it had changed.
+// An error in a connection task becomes a 500 for that request alone.
 //
 // WHY OPTIMISTIC. A transaction buffers its writes and events and sends them in one
 // `commit` message, with the revision of every row it read. The owner applies all of
 // it or none. There is no lock to leak if the task running the use case dies.
 import time
 import log
+import task
 
 /// A port to the store: `call(op, arg)` is `Ok(answer)`, or `Err(why)` when the store
 /// cannot answer. The memory one always can.
@@ -415,7 +416,14 @@ fn subscriber(id: string, published, handle) {
     return Subscriber { id: id, event: published, handle: handle }
 }
 
+/// One delivery. A subscriber that raises fails like one that returns `Err`: what it
+/// wrote waits in the transaction, which ends with it. `store` must be `patient`, or a
+/// store that does not answer counts as a failure of the subscriber.
 fn deliver(store: Store, sub, event) {
+    return task.guard(fn() => attempt_delivery(store, sub, event))
+}
+
+fn attempt_delivery(store: Store, sub, event) {
     let handle = sub.handle
     let data = sub.event.decode(event["data"])?
     let checked = {"id": event["id"], "topic": event["topic"], "tenant": event["tenant"], "data": data, "trace": event["trace"]}
@@ -431,6 +439,12 @@ fn deliver(store: Store, sub, event) {
     tx.put("ondjango_inbox", key, {"done": true})
     return Ok("delivered")
 })
+}
+
+/// Why a delivery failed, fit to keep: an error may bring a traceback of any length, and
+/// PostgreSQL refuses a text with a NUL, which would hold the relay on this event.
+fn reason_of(sub, why) -> string {
+    return "${sub.id}: ${why}".slice(0, 2000).replace("\u{0}", "?")
 }
 
 /// Delivers one batch. An event whose subscriber keeps failing goes to the dead
@@ -454,8 +468,8 @@ fn drain(store: Store, subscribers, attempts: int, backoff_secs: float) {
                 Ok(_) => {
                 }
                 Err(e) => {
-                    reason = "${sub.id}: ${e}"
-                    log.error("outbox: event dead-lettered", [("event", event["id"]), ("trace", str(event["trace"])), ("reason", str(reason))])
+                    reason = reason_of(sub, e)
+                    log.error("outbox: event dead-lettered", [("event", event["id"]), ("trace", str(event["trace"])), ("reason", reason.lines()[0])])
                 }
             }
         }

@@ -6,9 +6,9 @@ passa a ser em Ayize. Os que começam em 0100 são do Ondjango. O 0023 e os 0051
 
 | Estado | Quer dizer | Quantos |
 |---|---|---|
-| Aceite, construído | decidido, e o código está cá | 18 |
+| Aceite, construído | decidido, e o código está cá | 19 |
 | Aceite, construído em parte | decidido; o ADR diz o que falta | 9 |
-| Proposto | desenho por aprovar, sem código | 28 |
+| Proposto | desenho por aprovar, sem código | 27 |
 | Bloqueado pela Ayize | falta algo na linguagem ou na stdlib; o ADR diz o quê | 7 |
 | Não se aplica | só faz sentido em Rust | 1 |
 
@@ -17,8 +17,8 @@ O estado descreve o código em 2026-12-24, com a Ayize 0.54.0 e o Seiva 0.5.1. Q
 
 ## Por onde começar
 
-1. [ADR 0106](0106-contain-subscriber-errors.md): conter os erros dos subscritores. A Ayize 0.54.0 já traz o que faltava.
-2. [ADR 0026](0026-per-route-load-control.md): prazo e limite de carga por rota.
+1. [ADR 0026](0026-per-route-load-control.md): prazo e limite de carga por rota.
+2. [ADR 0058](0058-lite-module-shape.md): módulo num só pacote, possível desde a Ayize 0.54.0.
 
 O que mais desbloqueava, do lado da Ayize: assinaturas RS256 e ES256, cifra autenticada, Argon2, e
 respostas enviadas aos poucos no `http.serve`.
@@ -93,5 +93,5 @@ respostas enviadas aos poucos no `http.serve`.
 | [0103](0103-seiva-is-the-oracle.md) | O Seiva em Rust é o juiz | Aceite, construído |
 | [0104](0104-contract-bound-at-boot.md) | O contrato verifica-se no arranque | Aceite, construído |
 | [0105](0105-entry-functions-in-the-application.md) | As funções de entrada ficam na aplicação | Aceite, construído |
-| [0106](0106-contain-subscriber-errors.md) | Conter os erros dos subscritores | Proposto |
+| [0106](0106-contain-subscriber-errors.md) | Conter os erros dos subscritores | Aceite, construído |
 | [0107](0107-repository-and-distribution.md) | Um repositório, pacotes por caminho | Aceite, construído em parte |
