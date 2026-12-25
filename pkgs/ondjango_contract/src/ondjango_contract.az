@@ -66,6 +66,16 @@ fn too_many_requests(detail: string) {
     return problem(429, "Too Many Requests", "urn:seiva:rate-limit-exceeded", detail)
 }
 
+/// The route has as many requests in progress as it may.
+fn overloaded(detail: string) {
+    return problem(503, "service overloaded", "urn:seiva:service-overloaded", detail)
+}
+
+/// The route took longer than it may.
+fn timed_out(detail: string) {
+    return problem(504, "route timed out", "urn:seiva:route-timed-out", detail)
+}
+
 fn internal() {
     return problem(500, "Internal Server Error", "urn:seiva:internal", "an internal error occurred")
 }

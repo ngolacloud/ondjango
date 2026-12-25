@@ -35,6 +35,6 @@ O outbox é medido de 5 em 5 segundos, à parte do `/metrics`: uma base de dados
 
 - `/metrics` não pede credencial. O endereço tem de ser interno.
 - Custa cerca de 19 µs de processador por pedido (+10 % numa leitura em memória, com a Ayize 0.54.0).
-- **O relay parado nota-se**: `seiva_worker_passes_total` deixa de crescer. Um subscritor que rebenta já não o pára ([ADR 0106](0106-contain-subscriber-errors.md)); um que nunca acaba, sim.
+- **O relay parado nota-se**: `seiva_worker_passes_total` deixa de crescer. Um subscritor que rebenta ou que nunca acaba já não o pára ([ADR 0106](0106-contain-subscriber-errors.md), [ADR 0026](0026-per-route-load-control.md)).
 - Os pedidos que o servidor HTTP recusa antes do nosso código (corpo grande de mais, pedido mal formado) não são contados.
 - O serviço passa o rasto adiante mas não envia *spans*: OTLP fica para quando houver cliente em Ayize.

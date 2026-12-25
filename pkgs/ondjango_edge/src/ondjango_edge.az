@@ -60,11 +60,13 @@ struct Edge {
     healthy: bool
     checked: int
     asking: bool
+    // Requests in progress under each limit of `ondjango_http`, by its prefix.
+    busy: any
 }
 
 /// `clock` is `fn() -> milliseconds`; `tracked` is how many clients are remembered at most.
 fn edge_with(settings: Settings, clock, tracked: int) {
-    return Edge { settings: settings, clock: clock, tracked: tracked, young: {}, old: {}, turned: clock(), draining: false, healthy: true, checked: 0, asking: false }
+    return Edge { settings: settings, clock: clock, tracked: tracked, young: {}, old: {}, turned: clock(), draining: false, healthy: true, checked: 0, asking: false, busy: {} }
 }
 
 fn edge(settings: Settings) {
@@ -165,6 +167,11 @@ impl Edge {
     fn state(self) -> string {
         return if self.draining { "draining" } else if self.healthy { "ready" } else { "dependency-unready" }
     }
+    /// `call` for who does not wait for the answer, as a `Remote` has.
+    fn tell(self, op: string, arg) {
+        let _ = self.call(op, arg)
+        return nil
+    }
     fn call(self, op: string, arg) {
         match op {
             "admit" => {
@@ -189,6 +196,20 @@ impl Edge {
                 let now_of = self.clock
                 self.checked = now_of()
                 return Ok(self.state())
+            }
+            // Whether there is room for one more, which is then in.
+            "enter" => {
+                let (name, most) = arg
+                let now = if name in self.busy { self.busy[name] } else { 0 }
+                if now >= most {
+                    return Ok(false)
+                }
+                self.busy[name] = now + 1
+                return Ok(true)
+            }
+            "leave" => {
+                self.busy[arg] -= 1
+                return Ok(nil)
             }
             "drain" => {
                 self.draining = true

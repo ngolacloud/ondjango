@@ -42,7 +42,7 @@ O Ondjango segue **uma** versão do Seiva e **uma** da Ayize, escritas em `versi
 | É correcta sob concorrência? | **Sim, no que se mediu.** 50 clientes, 300 unidades: exactamente 300 reservas e uma encomenda por chave, também com 8 núcleos |
 | Tem o desempenho do Rust e do Go? | **Não.** Nas rotas com lógica, 4 a 9 vezes menos pedidos/s, e 1,5 a 4 vezes com `AYIZE_PROCS=8` |
 | Tem o desempenho do Python? | **Por omissão não**: 0,3 a 0,9 vezes o Python. Com `AYIZE_PROCS=8`, 0,5 a 2,4 vezes, conforme a rota e a ronda |
-| Está pronta para produção? | **Ainda não.** As três lacunas da Ayize que bloqueavam estão corrigidas na 0.54.0. Falta validar JWT, que espera por RS256 e ES256 na Ayize, e um prazo por entrega: um subscritor que nunca acabe pára os eventos |
+| Está pronta para produção? | **Ainda não.** As três lacunas da Ayize que bloqueavam estão corrigidas na 0.54.0. Falta validar JWT, que espera por RS256 e ES256 na Ayize |
 
 ## O que está portado
 
@@ -201,6 +201,8 @@ Todas confirmadas a correr código. As marcadas com ● foram repetidas na 0.54.
 16. ● **Uma função num campo não se chama directamente:** `(s.f)(x)` dá `E0542`.
 17. **A documentação diverge do código:** `uuid.v7` e `json.to_string` dizem devolver
     `Result` e devolvem string.
+18. ● **`[1, 2].any(f)` ignora a função e devolve `false`**, sem erro: o `any` de uma lista só olha
+    para os seus valores. Aqui usa-se `filter`.
 
 ## O que a Ayize já faz bem
 
@@ -213,8 +215,7 @@ Todas confirmadas a correr código. As marcadas com ● foram repetidas na 0.54.
 ## A seguir
 
 A ordem e as razões estão no [índice das decisões](docs/adr/README.md#por-onde-começar). Em paralelo:
-lançar a versão da Ayize com as três correcções, repetir o `check.sh` e o `bench/run.sh`, e medir com
-o AOT.
+medir com o AOT, e repetir o `bench/run.sh` quando sair a versão da Ayize com o motor de bytecode.
 
 ## Licença
 

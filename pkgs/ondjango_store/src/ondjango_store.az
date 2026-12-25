@@ -210,14 +210,19 @@ impl Traced {
 /// one was applied, the second finds the entry and conflicts.
 struct Patient {
     store: any
+    outages: int
 }
 
 fn patient(store: Store) {
-    return Patient { store: store }
+    return Patient { store: store, outages: 0 }
 }
 
 impl Patient {
     fn call(self, op: string, arg) {
+        // How often there was no answer: time that a subscriber did not spend.
+        if op == "outages" {
+            return Ok(self.outages)
+        }
         let mut wait = 0.1
         while true {
             match self.store.call(op, arg) {
@@ -225,6 +230,7 @@ impl Patient {
                     return Ok(value)
                 }
                 Err(why) => {
+                    self.outages += 1
                     log.error("relay: the store did not answer; trying again", [("op", op), ("reason", why)])
                     time.sleep(wait)
                     wait = if wait < 2.0 { wait * 2.0 } else { wait }
@@ -405,6 +411,14 @@ struct Subscriber {
     id: string
     event: any
     handle: any
+    secs: any
+}
+
+impl Subscriber {
+    /// The same subscriber, with `secs` for each delivery instead of 30.
+    fn within(self, secs) {
+        return Subscriber { id: self.id, event: self.event, handle: self.handle, secs: secs }
+    }
 }
 
 /// `handle` is `fn(uow, event) -> Result`; `uow` joins the delivery's transaction, and
@@ -413,7 +427,7 @@ struct Subscriber {
 /// `event["trace"]` is the `traceparent` of the request that published it, or nil; what
 /// the subscriber publishes belongs to the same trace.
 fn subscriber(id: string, published, handle) {
-    return Subscriber { id: id, event: published, handle: handle }
+    return Subscriber { id: id, event: published, handle: handle, secs: 30 }
 }
 
 /// One delivery. A subscriber that raises fails like one that returns `Err`: what it
@@ -432,7 +446,12 @@ fn attempt_delivery(store: Store, sub, event) {
     if tx.get("ondjango_inbox", key) != nil {
         return Ok("duplicate")
     }
-    let done = handle(joined(tx), checked)
+    // Only the subscriber has a deadline, never the commit: whether that one happened
+    // would be in doubt. The list tells its own `Err` from the one of the deadline.
+    let done = match task.scope(fn(_s) => [handle(joined(tx), checked)], timeout: sub.secs) {
+        Ok(answer) => { answer[0] },
+        Err(_) => { Err("no answer within ${sub.secs} s") }
+    }
     if is_err(done) {
         return done
     }
@@ -447,6 +466,27 @@ fn reason_of(sub, why) -> string {
     return "${sub.id}: ${why}".slice(0, 2000).replace("\u{0}", "?")
 }
 
+/// Delivers until it works or has failed `attempts` times. A failure while the store was
+/// out is not one of them: the deadline ran, and the subscriber could do nothing.
+fn persist(store: Store, sub, event, attempts: int, backoff_secs: float) {
+    let outages = fn() => unwrap_or(store.call("outages", nil), nil)
+    let mut failures = 0
+    while true {
+        let before = outages()
+        let outcome = deliver(store, sub, event)
+        if is_ok(outcome) {
+            return outcome
+        }
+        if outages() == before {
+            failures += 1
+        }
+        if failures >= attempts {
+            return outcome
+        }
+        time.sleep(backoff_secs * failures)
+    }
+}
+
 /// Delivers one batch. An event whose subscriber keeps failing goes to the dead
 /// letters after `attempts`, so it does not hold up the ones behind it. The inbox
 /// entry commits with the effect, so a redelivery has none.
@@ -457,14 +497,7 @@ fn drain(store: Store, subscribers, attempts: int, backoff_secs: float) {
     for event in batch {
         let mut reason = nil
         for sub in subscribers.filter(fn(s) => s.event.topic == event["topic"]) {
-            let mut outcome = deliver(store, sub, event)
-            let mut attempt = 1
-            while is_err(outcome) && attempt < attempts {
-                time.sleep(backoff_secs * attempt)
-                outcome = deliver(store, sub, event)
-                attempt += 1
-            }
-            match outcome {
+            match persist(store, sub, event, attempts, backoff_secs) {
                 Ok(_) => {
                 }
                 Err(e) => {

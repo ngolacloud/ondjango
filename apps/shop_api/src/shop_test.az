@@ -15,6 +15,7 @@ import orders_facade
 import json
 import io
 import os
+import task
 import time
 
 fn fresh_store() {
@@ -727,6 +728,149 @@ fn test_no_reason_is_too_long_or_too_strange_to_keep() {
     let reasons = answer(store, "dead_letters", nil).map(fn(d) => d["reason"])
     assert(len(reasons[0]) <= 2100 && reasons[0].contains("E0"), "cut, with its beginning: ${len(reasons[0])}")
     assert(reasons[1] == "s: a?b", "PostgreSQL takes no NUL: ${reasons[1]}")
+}
+
+fn test_a_subscriber_that_never_ends_loses_its_event_only() {
+    let runs = []
+    let (store, sub) = counting_to_three(fn(uow, event) => put_and(uow, event, fn() {
+        runs.push(event["data"]["n"])
+        while event["data"]["n"] == 2 {
+        }
+        return Ok(nil)
+    }))
+    let began = time.Instant.now()
+    assert(ondjango_store.drain(store, [sub.within(0.05)], 2, 0.0) == (3, 1), "one dead")
+    assert(began.elapsed().secs_f64() < 1.0, "in its own time")
+    assert(runs == [1, 2, 2, 3] && seen_by(store) == [1, 3], "tried twice, and on to the next: ${runs}")
+    assert(answer(store, "dead_letters", nil)[0]["reason"] == "s: no answer within 0.05 s", "kept, with the reason")
+    assert(shop.subscribers()[0].secs == 30, "every subscriber has a deadline")
+}
+
+/// Does not answer the first `out` reads of the table `seen`.
+struct Out {
+    store: any
+    out: int
+}
+
+impl Out {
+    fn call(self, op: string, arg) {
+        if op == "get" && self.out > 0 && arg[0].contains("seen") {
+            self.out -= 1
+            return Err("down")
+        }
+        return self.store.call(op, arg)
+    }
+}
+
+fn test_a_deadline_during_an_outage_is_not_a_failure() {
+    let (store, sub) = counting_to_three(fn(uow, event) => uow.transaction(ondjango_store.global_scope(), fn(tx) {
+    let n = event["data"]["n"]
+    tx.get("seen", str(n))
+    return Ok(tx.put("seen", str(n), {"n": n}))
+}))
+    // The first wait of `patient` is 0.1 s, longer than the deadline: three in a row.
+    let steady = ondjango_store.patient(Out { store: store, out: 3 })
+    assert(ondjango_store.drain(steady, [sub.within(0.05)], 1, 0.0) == (3, 0), "none dead, with one attempt each")
+    assert(steady.outages == 3 && seen_by(store) == [1, 2, 3], "and all delivered")
+}
+
+// ── what a route may use ──
+/// The shop with these limits on its routes, and an edge.
+fn held_to(store, controls) {
+    return shop.compose(store, shop.tokens()).behind(ondjango_edge.edge(ondjango_edge.defaults()), fn() => Ok(nil)).controlled(controls)
+}
+
+fn call_of(path, body) {
+    return {"method": "POST", "path": path, "headers": {"authorization": "Bearer shop-token", "x-request-id": "r1"}, "body": body}
+}
+
+/// `app`, where reading stock first runs `work`.
+fn reading_runs(app, work) {
+    let m = app.mounts[0]
+    let build = m.build
+    m.build = fn() {
+        let bound = build()?
+        let run = bound.handlers["available"]
+        bound.handlers["available"] = fn(ctx, cmd) {
+            work()
+            return run(ctx, cmd)
+        }
+        return Ok(bound)
+    }
+    return app
+}
+
+fn read_stock() {
+    return call_of("/v1/inventories/available", "{\"id\":42}")
+}
+
+fn test_a_full_route_refuses_at_once_and_the_others_do_not() {
+    let inner = []
+    let app = held_to(stocked(5), [ondjango_http.limit("/v1/inventories", nil, 1)])
+    reading_runs(app, fn() {
+        if len(inner) == 0 {
+            // One request is in progress: this one.
+            inner.push(ondjango_http.handle(app, read_stock()))
+            inner.push(ondjango_http.handle(app, call_of("/v1/inventories/receive", "{\"product_id\":\"42\",\"qty\":1}")))
+            inner.push(ondjango_http.handle(app, call_of("/v1/orders/place", order(1))))
+            inner.push(ondjango_http.handle(app, call_of("/v1/inventories/available", "{}")))
+            let nobody = read_stock()
+            nobody["headers"] = {}
+            inner.push(ondjango_http.handle(app, nobody))
+        }
+    })
+    assert(ondjango_http.handle(app, read_stock())["status"] == 200, "the first one is answered")
+    assert(inner.map(fn(r) => r["status"]) == [503, 503, 200, 422, 401], "the limit is of the prefix, and only for who may enter: ${inner.map(fn(r) => r["status"])}")
+    let body = inner[0]["body"]
+    assert(inner[0]["headers"]["Retry-After"] == "1" && body["type"] == "urn:seiva:service-overloaded" && body["title"] == "service overloaded", "as Seiva says it: ${body}")
+    assert(body["instance"] == "/v1/inventories/available" && body["request_id"] == "r1", "and where: ${body}")
+    assert(ondjango_http.handle(app, read_stock())["status"] == 200, "its place is free again")
+}
+
+fn test_an_error_in_a_handler_frees_its_place_and_is_still_an_error() {
+    let fail = [true]
+    let app = held_to(stocked(5), [ondjango_http.limit("/v1", 5, 1)])
+    reading_runs(app, fn() => assert(!fail[0], "broken"))
+    let r = task.guard(fn() => ondjango_http.handle(app, read_stock()))
+    assert(is_err(r) && str(r).contains("broken"), "the server makes it a 500")
+    fail[0] = false
+    assert(ondjango_http.handle(app, read_stock())["status"] == 200, "and there is room")
+}
+
+fn test_a_route_out_of_time_is_a_504_and_frees_its_place() {
+    let slow = [true]
+    let app = held_to(stocked(5), [ondjango_http.limit("/v1/inventories/available", 0.05, 1)])
+    reading_runs(app, fn() {
+        while slow[0] {
+        }
+    })
+    let began = time.Instant.now()
+    let r = ondjango_http.handle(app, read_stock())
+    assert(began.elapsed().secs_f64() < 1.0, "in its own time")
+    let body = r["body"]
+    assert(r["status"] == 504 && body["type"] == "urn:seiva:route-timed-out" && body["title"] == "route timed out", "as Seiva says it: ${r}")
+    assert(body["instance"] == "/v1/inventories/available" && !("Retry-After" in r["headers"]), "and where")
+    slow[0] = false
+    assert(ondjango_http.handle(app, read_stock())["status"] == 200, "and there is room")
+}
+
+fn test_a_route_takes_the_limit_with_the_longest_prefix() {
+    let controls = [ondjango_http.limit("/v1/orders", 1, nil), ondjango_http.limit("/v1/orders/place", 2, nil), ondjango_http.limit("/v1", 3, nil)]
+    let secs = fn(t) {
+        let l = ondjango_http.limit_of(controls, t)
+        return if l == nil { nil } else { l.secs }
+    }
+    assert(["/v1/orders/place", "/v1/orders/{id}", "/v1/orders", "/v1/orders-old", "/v2/orders"].map(secs) == [2, 1, 1, 3, nil], "whole segments")
+}
+
+fn test_a_limit_that_limits_nothing_stops_the_boot() {
+    let boot = fn(controls) => shop.compose(ondjango_store.memory(), {}).controlled(controls).build_all()
+    let l = ondjango_http.limit
+    assert(is_ok(boot([l("/v1/orders/{id}", 1, 1), l("/v1", 0.5, nil)])), "good ones")
+    for (bad, why) in [([l("/v1/order", 1, 1)], "no such route"), ([l("/v1", 1, 1), l("/v1", 2, nil)], "two"), ([l("/v1", nil, nil)], "needs"), ([l("/v1", 0, 1)], "needs"), ([l("/v1", 1, 0)], "needs")] {
+        assert(is_err(boot(bad)) && str(boot(bad)).contains(why), "refused: ${boot(bad)}")
+    }
+    assert(shop.compose(ondjango_store.memory(), {}).controls[0].secs == 30, "the shop answers in time")
 }
 
 // ── a store that fails ──
