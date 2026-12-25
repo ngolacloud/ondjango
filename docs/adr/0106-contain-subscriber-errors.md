@@ -22,6 +22,6 @@ Construído em `deliver`, em `pkgs/ondjango_store`. Provado no serviço, com um 
 ## Consequências
 
 - A Ayize 0.54.0 passa a ser a mínima.
-- **Um subscritor que nunca acaba ainda pára a entrega**: não há prazo por entrega. Vê-se em `seiva_worker_passes_total`, que deixa de crescer.
+- Um subscritor que nunca acaba é parado pelo prazo de cada entrega ([ADR 0026](0026-per-route-load-control.md)).
 - Não há comando para voltar a entregar uma *dead letter*: é preciso fazê-lo à mão, na base de dados.
 - O que o subscritor fizer fora da transacção (um pedido HTTP, por exemplo) não se desfaz, e repete-se em cada tentativa.

@@ -10,6 +10,7 @@ import json
 import hash
 import uuid
 import log
+import task
 import time
 
 struct App {
@@ -21,6 +22,7 @@ struct App {
     ping: any
     limits: any
     metrics: any
+    controls: any
 }
 
 /// A module at its base path, built only when a request needs it: the app is composed
@@ -41,20 +43,25 @@ impl App {
     /// it reaches through `call`. `ping` is `fn() -> Result`: whether what the service
     /// cannot work without answers. Without an edge nothing is limited: only for tests.
     fn behind(self, edge, ping) {
-        return App { title: self.title, version: self.version, mounts: self.mounts, tokens: self.tokens, edge: edge, ping: ping, limits: self.limits, metrics: self.metrics }
+        return App { title: self.title, version: self.version, mounts: self.mounts, tokens: self.tokens, edge: edge, ping: ping, limits: self.limits, metrics: self.metrics, controls: self.controls }
     }
     /// The same app, whose limit is one for every replica that shares `limits`: it answers
     /// `call("hit", (client, most, window_ms))` with the milliseconds to wait, or 0. When
     /// it cannot answer, the request goes on: each replica still has its own limit.
     fn sharing(self, limits) {
-        return App { title: self.title, version: self.version, mounts: self.mounts, tokens: self.tokens, edge: self.edge, ping: self.ping, limits: limits, metrics: self.metrics }
+        return App { title: self.title, version: self.version, mounts: self.mounts, tokens: self.tokens, edge: self.edge, ping: self.ping, limits: limits, metrics: self.metrics, controls: self.controls }
     }
     /// The same app, which tells `metrics` (`ondjango_metrics`) of every request.
     fn measured(self, metrics) {
-        return App { title: self.title, version: self.version, mounts: self.mounts, tokens: self.tokens, edge: self.edge, ping: self.ping, limits: self.limits, metrics: metrics }
+        return App { title: self.title, version: self.version, mounts: self.mounts, tokens: self.tokens, edge: self.edge, ping: self.ping, limits: self.limits, metrics: metrics, controls: self.controls }
     }
-    /// Builds every module. Call it once at boot, so a facade with a missing handler
-    /// stops the service instead of failing its first request.
+    /// The same app, whose routes keep to `controls`, a list of `limit`. Each route takes
+    /// the one with the longest prefix, alone.
+    fn controlled(self, controls) {
+        return App { title: self.title, version: self.version, mounts: self.mounts, tokens: self.tokens, edge: self.edge, ping: self.ping, limits: self.limits, metrics: self.metrics, controls: controls }
+    }
+    /// Builds every module. Call it once at boot, so a facade with a missing handler, or
+    /// a limit on no route, stops the service instead of failing its first request.
     fn build_all(self) {
         let out = []
         for m in self.mounts {
@@ -67,14 +74,66 @@ impl App {
             }
             out.push(bound)
         }
+        check_controls(self.controls, out)?
         return Ok(out)
     }
+}
+
+/// What the routes under `prefix` (whole segments of their template) may use, together
+/// and in this process: `secs` to answer, or 504, and `most` requests in progress, or
+/// 503. Either may be nil, for no limit.
+struct Limit {
+    prefix: string
+    secs: any
+    most: any
+}
+
+fn limit(prefix: string, secs, most) {
+    return Limit { prefix: prefix, secs: secs, most: most }
+}
+
+fn covers(prefix: string, template: string) -> bool {
+    return template == prefix || template.starts_with("${prefix}/")
+}
+
+fn check_controls(controls, modules) {
+    let known = []
+    for bound in modules {
+        for m in bound.facade.methods {
+            known.push(ondjango_contract.route_of(bound.facade, m)["path"])
+        }
+    }
+    let seen = []
+    for c in controls {
+        if len(known.filter(fn(t) => covers(c.prefix, t))) == 0 {
+            return Err("limit on `${c.prefix}`: there is no such route")
+        }
+        if seen.contains(c.prefix) {
+            return Err("limit on `${c.prefix}`: there are two")
+        }
+        if (c.secs == nil && c.most == nil) || (c.secs != nil && c.secs <= 0) || (c.most != nil && c.most < 1) {
+            return Err("limit on `${c.prefix}`: it needs a time over 0, or at least 1 request, or both")
+        }
+        seen.push(c.prefix)
+    }
+    return Ok(nil)
+}
+
+/// The limit of a route, by its template, or nil.
+fn limit_of(controls, template: string) {
+    let mut best = nil
+    for c in controls {
+        if covers(c.prefix, template) && (best == nil || len(c.prefix) > len(best.prefix)) {
+            best = c
+        }
+    }
+    return best
 }
 
 /// `tokens` maps the SHA-256 of a bearer token (`token_key`) to its Principal, so the
 /// lookup never compares the secret itself.
 fn app(title: string, version: string, mounts, tokens) {
-    return App { title: title, version: version, mounts: mounts, tokens: tokens, edge: nil, ping: nil, limits: nil, metrics: nil }
+    return App { title: title, version: version, mounts: mounts, tokens: tokens, edge: nil, ping: nil, limits: nil, metrics: nil, controls: [] }
 }
 
 fn token_key(token: string) -> string {
@@ -89,6 +148,10 @@ fn render(p, request_id: string) {
     let out = respond(p.status, "application/problem+json", p.to_map(), request_id)
     if p.status == 401 {
         out["headers"]["WWW-Authenticate"] = "Bearer"
+    }
+    if p.kind == "urn:seiva:service-overloaded" {
+        // Soon: a place is free as soon as one of the requests in progress ends.
+        out["headers"]["Retry-After"] = "1"
     }
     return out
 }
@@ -241,6 +304,38 @@ fn limited(app, who) -> int {
     return if left > 0 { app.edge.call("exhausted", (client, left))? } else { 0 }
 }
 
+/// `work()` within `limit`. A request beyond `most` is refused at once: a queue would
+/// only move the wait. Its place is free again when the work has really ended, whether it
+/// answered, raised or ran out of time.
+fn controlled(app, limit, work) {
+    if limit == nil || limit.most == nil || app.edge == nil {
+        return timed(limit, work)
+    }
+    if !app.edge.call("enter", (limit.prefix, limit.most))? {
+        return Err(ondjango_contract.overloaded("the route is at its concurrency limit; retry shortly"))
+    }
+    defer app.edge.tell("leave", limit.prefix)
+    return timed(limit, work)
+}
+
+/// A 504 does not say that nothing was done: the time may run out between a commit and
+/// its answer. An `Idempotency-Key` makes it safe to ask again.
+fn timed(limit, work) {
+    if limit == nil || limit.secs == nil {
+        return work()
+    }
+    // The list tells an `Err` of the work from the one that says that time ran out. An
+    // error in the work goes through, and is a 500.
+    match task.scope(fn(_s) => [work()], timeout: limit.secs) {
+        Ok(answer) => {
+            return answer[0]
+        }
+        Err(_) => {
+            return Err(ondjango_contract.timed_out("the route did not complete within its configured timeout"))
+        }
+    }
+}
+
 fn handle(app, req) {
     let seen = Seen { route: unmatched(), status: 500 }
     if app.metrics == nil || req["path"].starts_with("/health") {
@@ -317,12 +412,13 @@ fn answer(app, req, seen) {
                 Ok(admitted) => {
                     let (ctx, cmd) = admitted
                     let run = bound.handlers[m.name]
-                    match run(ctx, cmd) {
+                    match controlled(app, limit_of(app.controls, route["path"]), fn() => run(ctx, cmd)) {
                         Ok(body) => {
                             return respond(route["status"], "application/json", body, request_id)
                         }
                         Err(p) => {
-                            return render(p, request_id)
+                            let ours = p.kind == "urn:seiva:service-overloaded" || p.kind == "urn:seiva:route-timed-out"
+                            return render(if ours { p.at(path, request_id) } else { p }, request_id)
                         }
                     }
                 }

@@ -21,7 +21,7 @@ fn tokens() {
 /// connection task.
 fn compose(store, known_tokens) {
     let uow = ondjango_store.unit_of_work(store)
-    return ondjango_http.app("Ondjango service", "0.1.0", [ondjango_http.mount("v1", "Inventory", fn() => inventory_interface.module(inventory_infrastructure.stock_repository(), uow, ondjango_store.global_scope())), ondjango_http.mount("v1", "Orders", fn() => orders_interface.module(orders_infrastructure.order_repository(), uow, ondjango_store.tenant))], known_tokens)
+    return ondjango_http.app("Ondjango service", "0.1.0", [ondjango_http.mount("v1", "Inventory", fn() => inventory_interface.module(inventory_infrastructure.stock_repository(), uow, ondjango_store.global_scope())), ondjango_http.mount("v1", "Orders", fn() => orders_interface.module(orders_infrastructure.order_repository(), uow, ondjango_store.tenant))], known_tokens).controlled([ondjango_http.limit("/v1", 30, nil)])
 }
 
 /// `orders.placed.v1` → reserve every line, all of them or none.
