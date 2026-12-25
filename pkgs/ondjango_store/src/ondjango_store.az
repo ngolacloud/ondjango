@@ -441,6 +441,7 @@ fn attempt_delivery(store: Store, sub, event) {
     let handle = sub.handle
     let data = sub.event.decode(event["data"])?
     let checked = {"id": event["id"], "topic": event["topic"], "tenant": event["tenant"], "data": data, "trace": event["trace"]}
+    // ondjango:allow-global — the inbox is the relay's, and a handler opens its own scope
     return UnitOfWork { store: traced(store, event["trace"]), attempts: 50, refusals: "return" }.transaction(global_scope(), fn(tx) {
     let key = "${sub.id}:${event["id"]}"
     if tx.get("ondjango_inbox", key) != nil {

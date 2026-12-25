@@ -11,7 +11,7 @@ Ter permissão para ler encomendas não é ter direito a ler **esta** encomenda.
 ## Decisão
 
 - O inquilino vem sempre do `Principal`, nunca do corpo do pedido.
-- Um chamador sem inquilino é recusado: `ondjango_store.tenant(nil)` dá `Err`, e o âmbito global só se obtém por `global_scope()`, escrito à vista.
+- Um chamador sem inquilino é recusado: `ondjango_store.tenant(nil)` dá `Err`, e o âmbito global só se obtém por `global_scope()`, escrito à vista e com a razão ao lado ([ADR 0029](0029-bola-lint-fitness-function.md)).
 - **O store separa as linhas por âmbito.** Cada inquilino tem as suas tabelas: uma transacção ou leitura feita com o `Scope` de um não alcança as linhas de outro, mesmo que o repositório se esqueça de filtrar.
 - O recurso de outro inquilino responde `404`, como se não existisse.
 - O evento leva o inquilino de quem o publicou, para o subscritor trabalhar no mesmo.

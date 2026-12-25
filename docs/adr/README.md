@@ -6,9 +6,9 @@ passa a ser em Ayize. Os que começam em 0100 são do Ondjango. O 0023 e os 0051
 
 | Estado | Quer dizer | Quantos |
 |---|---|---|
-| Aceite, construído | decidido, e o código está cá | 22 |
+| Aceite, construído | decidido, e o código está cá | 23 |
 | Aceite, construído em parte | decidido; o ADR diz o que falta | 9 |
-| Proposto | desenho por aprovar, sem código | 24 |
+| Proposto | desenho por aprovar, sem código | 23 |
 | Bloqueado pela Ayize | falta algo na linguagem ou na stdlib; o ADR diz o quê | 7 |
 | Não se aplica | só faz sentido em Rust | 1 |
 
@@ -17,7 +17,7 @@ O estado descreve o código em 2026-12-24, com a Ayize 0.54.0 e o Seiva 0.5.1. Q
 
 ## Por onde começar
 
-1. [ADR 0029](0029-bola-lint-fitness-function.md): o lint recusar o âmbito global sem revisão.
+1. [ADR 0025](0025-wire-schema-serde-fidelity.md): a resposta também cumprir o esquema, e não só o pedido.
 
 O que mais desbloqueava, do lado da Ayize: assinaturas RS256 e ES256, cifra autenticada, Argon2, e
 respostas enviadas aos poucos no `http.serve`.
@@ -53,7 +53,7 @@ respostas enviadas aos poucos no `http.serve`.
 | [0026](0026-per-route-load-control.md) | Controlo de carga por rota | Aceite, construído |
 | [0027](0027-native-observability.md) | Observabilidade | Aceite, construído |
 | [0028](0028-worker-concurrency-safety.md) | Vários workers sem efeitos repetidos | Aceite, construído |
-| [0029](0029-bola-lint-fitness-function.md) | Lint do âmbito global | Proposto |
+| [0029](0029-bola-lint-fitness-function.md) | Lint do âmbito global | Aceite, construído |
 | [0030](0030-pluggable-data-layer.md) | Camada de dados substituível | Aceite, construído |
 | [0031](0031-native-realtime-ws-sse.md) | Tempo real | Bloqueado pela Ayize |
 | [0032](0032-object-storage.md) | Armazenamento de objectos | Proposto |

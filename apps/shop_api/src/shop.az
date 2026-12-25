@@ -11,11 +11,17 @@ import orders_facade
 import orders_infrastructure
 import orders_interface
 
+/// Where the stock is: it is the shop's, one for all tenants.
+fn stock_scope() {
+    // ondjango:allow-global — the shop has one stock, which every tenant orders from
+    return ondjango_store.global_scope()
+}
+
 /// Composes the service over `store`: the owner itself in a test, a `Remote` in a
 /// connection task.
 fn compose(store, known_tokens) {
     let uow = ondjango_store.unit_of_work(store)
-    return ondjango_http.app("Ondjango service", "0.1.0", [ondjango_http.mount("v1", "Inventory", fn() => inventory_interface.module(inventory_infrastructure.stock_repository(), uow, ondjango_store.global_scope())), ondjango_http.mount("v1", "Orders", fn() => orders_interface.module(orders_infrastructure.order_repository(), uow, ondjango_store.tenant))], known_tokens).controlled([ondjango_http.limit("/v1", 30, nil)])
+    return ondjango_http.app("Ondjango service", "0.1.0", [ondjango_http.mount("v1", "Inventory", fn() => inventory_interface.module(inventory_infrastructure.stock_repository(), uow, stock_scope())), ondjango_http.mount("v1", "Orders", fn() => orders_interface.module(orders_infrastructure.order_repository(), uow, ondjango_store.tenant))], known_tokens).controlled([ondjango_http.limit("/v1", 30, nil)])
 }
 
 /// Every permission that some route asks for.
@@ -31,7 +37,7 @@ fn permissions(app) {
 
 /// `orders.placed.v1` → reserve every line, all of them or none.
 fn reserve_stock(uow, event) {
-    let service = inventory_application.service(inventory_infrastructure.stock_repository(), uow, ondjango_store.global_scope())
+    let service = inventory_application.service(inventory_infrastructure.stock_repository(), uow, stock_scope())
     for line in event["data"]["lines"] {
         let outcome = service.reserve(line)
         if is_err(outcome) {

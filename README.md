@@ -59,7 +59,7 @@ O Ondjango segue **uma** versão do Seiva e **uma** da Ayize, escritas em `versi
 | `apps/shop_api` | `apps/shop-api`, com o relay ligado |
 | `examples/bookmarks` | `examples/bookmarks`: um módulo inteiro num só pacote |
 | `apps/bookmarks_demo` | os testes desse módulo, e um executável feito com `ayize build` |
-| `lint.az` | a regra de camadas do `seiva lint`, escrita em Ayize |
+| `lint.az` | as regras do `seiva lint` sobre as camadas e o âmbito global, escritas em Ayize |
 | `adr.az` | confirma que o índice das decisões diz o mesmo que os ficheiros |
 | `versions.az` | confirma que todas as versões são as de `versions.env` |
 
