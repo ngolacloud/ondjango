@@ -1,0 +1,17 @@
+// Composes `examples/bookmarks` over a store, for `main.az` and the tests.
+import bookmarks
+import ondjango_contract
+import ondjango_http
+import ondjango_store
+
+fn compose(store) {
+    let known = {}
+    known[ondjango_http.token_key("all")] = ondjango_contract.in_tenant("reader", "demo", ["bookmarks.read", "bookmarks.create"])
+    known[ondjango_http.token_key("read")] = ondjango_contract.in_tenant("reader", "demo", ["bookmarks.read"])
+    let uow = ondjango_store.unit_of_work(store)
+    return ondjango_http.app("Bookmarks", "0.1.0", [ondjango_http.mount("v1", "Bookmarks", fn() => bookmarks.module(bookmarks.record_repository(), uow, ondjango_store.global_scope()))], known)
+}
+
+fn ask(app, verb: string, path: string, token: string, body) {
+    return ondjango_http.handle(app, {"method": verb, "path": path, "headers": {"authorization": "Bearer ${token}"}, "body": body})
+}

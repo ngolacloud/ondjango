@@ -1,0 +1,21 @@
+// The module `bookmarks` in one package (ADR 0058). Another package can import only this
+// file; the layers are the files beside it, under the rule of `lint.az`.
+//
+// To make five packages of it, move each `bookmarks_<layer>.az` into one of that name:
+// their imports stay as they are. What is here goes to who composes the application.
+import bookmarks_facade
+import bookmarks_infrastructure
+import bookmarks_interface
+
+fn record_repository() {
+    return bookmarks_infrastructure.record_repository()
+}
+
+fn module(records, uow, scope) {
+    return bookmarks_interface.module(records, uow, scope)
+}
+
+/// The event that `create` publishes, for who subscribes to it.
+fn created() {
+    return bookmarks_facade.created()
+}

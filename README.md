@@ -57,6 +57,8 @@ O Ondjango segue **uma** versão do Seiva e **uma** da Ayize, escritas em `versi
 | `pkgs/ondjango_postgres` | `seiva-data-sqlx`: o mesmo store sobre PostgreSQL; e o limite de pedidos partilhado entre réplicas (`seiva-ratelimit-redis`) |
 | `shop/inventory_*`, `shop/orders_*` | `examples/shop/{inventory,orders}`, um pacote por camada |
 | `apps/shop_api` | `apps/shop-api`, com o relay ligado |
+| `examples/bookmarks` | `examples/bookmarks`: um módulo inteiro num só pacote |
+| `apps/bookmarks_demo` | os testes desse módulo, e um executável feito com `ayize build` |
 | `lint.az` | a regra de camadas do `seiva lint`, escrita em Ayize |
 | `adr.az` | confirma que o índice das decisões diz o mesmo que os ficheiros |
 | `versions.az` | confirma que todas as versões são as de `versions.env` |
@@ -174,7 +176,7 @@ Todas confirmadas a correr código. As marcadas com ● foram repetidas na 0.54.
 5. ● **Os tipos não atravessam módulos.** `x: mod.Tipo` e `mod.Tipo { … }` não são aceites
    (`impl mod.Contrato for T` e `mod.Variante(…)` vistos só na 0.53.0). Perdem-se as
    anotações onde mais interessam, nas fronteiras.
-6. ● **`ayize check` só analisa um ficheiro.** Um nome inexistente num módulo importado, ou
+6. ● **`ayize check` só analisa um ficheiro**, também dentro do mesmo pacote. Um nome inexistente num módulo importado, ou
    uma função que a stdlib não tem (`fs.nope`), só aparece a correr.
 7. ● **`ayize test` não resolve dependências transitivas** a partir do `Ayize.toml`, ao
    contrário do `ayize run`. O `check.sh` contorna-o com `ayize update` em cada pacote.

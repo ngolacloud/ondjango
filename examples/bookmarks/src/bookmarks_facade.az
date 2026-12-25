@@ -1,0 +1,52 @@
+// Facade of `bookmarks`: the versioned contract, its DTO schemas and its errors.
+import ondjango_contract
+
+fn record_dto() {
+    return ondjango_contract.t_record("RecordDto", [("id", ondjango_contract.t_wire_id()), ("title", ondjango_contract.t_string())])
+}
+
+/// What `create` publishes.
+fn created() {
+    return ondjango_contract.event("bookmarks.record.created.v1", ondjango_contract.t_record("RecordCreated", [("id", ondjango_contract.t_wire_id()), ("title", ondjango_contract.t_string())]))
+}
+
+fn validate_create(cmd) {
+    if cmd["title"].trim() == "" {
+        return Err("title must not be empty")
+    }
+    return Ok(nil)
+}
+
+/// One variant per way the contract can fail: the type decides the HTTP status.
+enum RecordError {
+    Invalid(string)
+}
+
+fn invalid(message: string) {
+    return Invalid(message)
+}
+
+fn to_problem(error) {
+    match error {
+        Invalid(m) => {
+            return ondjango_contract.unprocessable(m)
+        }
+    }
+}
+
+/// What the service behind this facade must offer.
+contract Bookmarks {
+    fn create(self, cmd)
+    fn list_all(self)
+}
+
+fn descriptor() {
+    let create = ondjango_contract.t_record("CreateRecord", [("title", ondjango_contract.t_string())])
+    let records = ondjango_contract.t_record("RecordList", [("items", ondjango_contract.t_list(record_dto()))])
+    return ondjango_contract.facade("Bookmarks", "v1", [ondjango_contract.method("create", "bookmarks.create", create, record_dto(), validate_create), ondjango_contract.method("list", "bookmarks.read", nil, records, nil)]).publishing(fn() => [created()])
+}
+
+fn bind(service: Bookmarks) {
+    let mapped = fn(r) => match r { Ok(v) => { Ok(v) }, Err(e) => { Err(to_problem(e)) } }
+    return ondjango_contract.bind(descriptor(), {"create": fn(_ctx, cmd) => mapped(service.create(cmd)), "list": fn(_ctx, _cmd) => mapped(service.list_all())})
+}

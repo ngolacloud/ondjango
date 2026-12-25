@@ -1,12 +1,19 @@
-// Layer rule (ADR 0003), read from the imports.
+// Layer rule (ADR 0003, ADR 0058), read from the imports.
 //
 // ayize run lint.az
+//
+// A module is five packages, `<module>_<layer>`, or one package `<module>` with a file
+// `<module>_<layer>.az` for each. Both have the same names, so the rule is one.
 //
 // Ayize resolves an import from any package the APPLICATION declares, so an undeclared
 // dependency still runs: this is what refuses it.
 import fs
 import io
 import os
+
+fn layers() {
+    return ["facade", "domain", "application", "infrastructure", "interface"]
+}
 
 fn may_import(layer) {
     match layer {
@@ -35,40 +42,113 @@ fn stdlib_allowed(layer) -> bool {
     return layer == "interface" || layer == "infrastructure"
 }
 
+/// The modules a file imports, and a problem for each `import` that is not alone on its
+/// line as `import name`: Ayize takes others (`as`, after a `;`), which would hide one.
 fn imports_of(path) {
-    return io.read_to_string(path)?.lines().filter(fn(l) => l.starts_with("import ")).map(fn(l) => l.slice(7, len(l)).trim())
+    let names = []
+    let problems = []
+    for line in io.read_to_string(path)?.lines() {
+        let words = line.replace("\t", " ").replace(";", " ").split(" ")
+        if line.trim().starts_with("//") || !words.contains("import") {
+            continue
+        }
+        let name = line.slice(7, len(line))
+        if line == "import ${name}" && name != "" && len(name.split(" ")) == 1 && !name.contains("\t") && !name.contains(";") && !name.contains("/") {
+            names.push(name)
+        } else {
+            problems.push("${path}: write `import name` alone on its line, not `${line.trim()}`")
+        }
+    }
+    return (names, problems)
+}
+
+/// What is wrong with the imports of one layer. `beside` are the files next to it, which
+/// need no line in the manifest; `modules` is every package of every module.
+fn check_layer(path, module, layer, manifest, beside, modules) {
+    let (imports, problems) = imports_of(path)
+    let names = may_import(layer).map(fn(a) => if a == "ondjango_contract" { a } else { "${module}_${a}" })
+    for name in imports {
+        let ours = modules.contains(name) || beside.contains(name) || name.starts_with("ondjango_")
+        if ours && !names.contains(name) {
+            problems.push("${path}: must not import `${name}`")
+        }
+        if ours && !beside.contains(name) && !manifest.contains("\n${name} = ") {
+            problems.push("${path}: `${name}` is not in Ayize.toml")
+        }
+        if !ours && !stdlib_allowed(layer) {
+            problems.push("${path}: `${layer}` must not import the stdlib (`${name}`)")
+        }
+    }
+    return problems
+}
+
+/// A module in one package: its five layers and an entry, the only file that others can
+/// import, which gives them the facade, the adapters and the interface.
+fn check_lite(root, module, manifest, modules) {
+    let files = fs.read_dir("${root}/src")?.sort()
+    let beside = files.map(fn(f) => f.replace(".az", ""))
+    let problems = []
+    for layer in layers() {
+        let file = "${module}_${layer}.az"
+        if files.contains(file) {
+            for p in check_layer("${root}/src/${file}", module, layer, manifest, beside, modules) {
+                problems.push(p)
+            }
+        } else {
+            problems.push("${root}: there is no `src/${file}`; a module has the five layers")
+        }
+    }
+    for file in files {
+        if file != "${module}.az" && len(layers().filter(fn(l) => file == "${module}_${l}.az")) == 0 {
+            problems.push("${root}/src/${file}: not a layer, so no rule would read it")
+        }
+    }
+    let (imports, odd) = imports_of("${root}/src/${module}.az")
+    for name in imports {
+        if !["facade", "infrastructure", "interface"].map(fn(l) => "${module}_${l}").contains(name) {
+            odd.push("${root}/src/${module}.az: the entry must not import `${name}`")
+        }
+    }
+    for p in odd {
+        problems.push(p)
+    }
+    return problems
 }
 
 fn main() {
     let problems = []
-    let packages = fs.read_dir("shop")?.sort()
-    for package in packages {
-        let cut = package.rfind("_")
-        let module = package.slice(0, cut)
-        let layer = package.slice(cut + 1, len(package))
-        let allowed = may_import(layer)
-        if allowed == nil {
-            problems.push("${package}: `${layer}` is not a layer")
-            continue
+    let packages = []
+    for group in ["shop", "examples"] {
+        for name in fs.read_dir(group)?.sort() {
+            packages.push((group, name))
         }
-        let names = allowed.map(fn(a) => if a == "ondjango_contract" { a } else { "${module}_${a}" })
-        let manifest = io.read_to_string("shop/${package}/Ayize.toml")?
-        for name in imports_of("shop/${package}/src/${package}.az") {
-            let ours = packages.contains(name) || name.starts_with("ondjango_")
-            if ours && !names.contains(name) {
-                problems.push("${package}: must not import `${name}`")
+    }
+    let modules = packages.map(fn(p) => p[1])
+    let mut lite = 0
+    for (group, package) in packages {
+        let root = "${group}/${package}"
+        let manifest = io.read_to_string("${root}/Ayize.toml")?
+        let cut = package.rfind("_")
+        let layer = if cut == nil || cut < 0 { "" } else { package.slice(cut + 1, len(package)) }
+        let found = if layers().contains(layer) {
+            let problems = check_layer("${root}/src/${package}.az", package.slice(0, cut), layer, manifest, [], modules)
+            for file in fs.read_dir("${root}/src")? {
+                if file != "${package}.az" {
+                    problems.push("${root}/src/${file}: a layer in a package of its own is one file")
+                }
             }
-            if ours && !manifest.contains("\n${name} = ") {
-                problems.push("${package}: `${name}` is not in Ayize.toml")
-            }
-            if !ours && !stdlib_allowed(layer) {
-                problems.push("${package}: `${layer}` must not import the stdlib (`${name}`)")
-            }
+            problems
+        } else {
+            lite += 1
+            check_lite(root, package, manifest, modules)
+        }
+        for p in found {
+            problems.push(p)
         }
     }
     for p in problems {
         print("FAIL ${p}")
     }
-    print("${len(packages)} packages, ${len(problems)} problem(s)")
+    print("${len(packages)} packages, ${lite} of them a whole module, ${len(problems)} problem(s)")
     os.exit(if len(problems) == 0 && len(packages) > 0 { 0 } else { 1 })
 }

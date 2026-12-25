@@ -1,0 +1,23 @@
+// Domain of `bookmarks`: the record, its rule and the repository port. Imports nothing.
+struct Record {
+    id: string
+    title: string
+}
+
+fn new_record(id: string, title: string) {
+    if title.trim() == "" {
+        return Err("record title must not be empty")
+    }
+    return Ok(Record { id: id, title: title })
+}
+
+/// Rebuilds a record the repository stored.
+fn restore(id: string, title: string) -> Record {
+    return Record { id: id, title: title }
+}
+
+/// Outbound port. `tx` is the open transaction, opaque to the domain.
+contract RecordRepository {
+    fn save_record(self, tx, record)
+    fn list_records(self, tx)
+}

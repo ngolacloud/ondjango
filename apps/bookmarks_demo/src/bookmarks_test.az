@@ -1,0 +1,39 @@
+// The module in one package behaves as one in five does.
+import bookmarks
+import demo
+import ondjango_contract
+import ondjango_openapi
+import ondjango_store
+
+fn test_a_record_is_saved_listed_and_announced() {
+    let store = ondjango_store.memory()
+    let app = demo.compose(store)
+    let first = demo.ask(app, "POST", "/v1/bookmarks", "all", "{\"title\":\"one\"}")
+    demo.ask(app, "POST", "/v1/bookmarks", "all", "{\"title\":\"two\"}")
+    assert(first["status"] == 201 && first["body"]["title"] == "one", "created: ${first}")
+    let all = demo.ask(app, "GET", "/v1/bookmarks", "read", nil)
+    assert(all["status"] == 200 && all["body"]["items"].map(fn(r) => r["title"]) == ["one", "two"], "in order: ${all}")
+    let heard = []
+    let sub = ondjango_store.subscriber("s", bookmarks.created(), fn(_uow, event) => Ok(heard.push(event["data"])))
+    assert(ondjango_store.drain(store, [sub], 1, 0.0) == (2, 0), "two events")
+    assert(heard == all["body"]["items"], "with what was saved")
+}
+
+fn test_who_may_and_with_what() {
+    let store = ondjango_store.memory()
+    let app = demo.compose(store)
+    let post = fn(token, body) => demo.ask(app, "POST", "/v1/bookmarks", token, body)
+    assert(post("nobody", "{\"title\":\"x\"}")["status"] == 401, "an unknown credential")
+    assert(post("read", "{\"title\":\"x\"}")["status"] == 403, "one that may only read")
+    let blank = post("all", "{\"title\":\"  \"}")
+    assert(blank["status"] == 422 && blank["body"]["detail"] == "title must not be empty", "a blank title: ${blank}")
+    assert(demo.ask(app, "GET", "/v1/bookmarks", "all", nil)["body"] == {"items": []} && len(store.outbox) == 0, "and nothing is saved")
+}
+
+fn test_its_contract_is_published() {
+    let modules = demo.compose(ondjango_store.memory()).build_all()?
+    let facades = modules.map(fn(b) => b.facade)
+    let doc = ondjango_openapi.document("Bookmarks", "0.1.0", facades)
+    assert(doc["paths"]["/v1/bookmarks"].keys().sort() == ["get", "post"], "both routes")
+    assert(ondjango_contract.catalogue(facades)?.keys() == ["bookmarks.record.created.v1"], "and its event")
+}
