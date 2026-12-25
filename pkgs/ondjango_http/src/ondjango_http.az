@@ -130,7 +130,8 @@ fn limit_of(controls, template: string) {
     return best
 }
 
-/// `tokens` maps the SHA-256 of a bearer token (`token_key`) to its Principal, so the
+/// `tokens` maps the SHA-256 of a bearer token (`token_key`) to `(subject, tenant or
+/// nil, permissions)`, plain values that can cross to the task of a connection. So the
 /// lookup never compares the secret itself.
 fn app(title: string, version: string, mounts, tokens) {
     return App { title: title, version: version, mounts: mounts, tokens: tokens, edge: nil, ping: nil, limits: nil, metrics: nil, controls: [] }
@@ -138,6 +139,40 @@ fn app(title: string, version: string, mounts, tokens) {
 
 fn token_key(token: string) -> string {
     return hash.sha256_hex(token.to_bytes())
+}
+
+/// The `tokens` of `app` from the text of `ONDJANGO_TOKENS`: a JSON list with one map for
+/// each, of `sha256` (of the token, never the token), `subject`, `tenant` (empty for who
+/// belongs to none) and `permissions`. An error says which one is wrong and not what it holds.
+fn credentials(text) {
+    let known = {}
+    if text == nil || text.trim() == "" {
+        return Ok(known)
+    }
+    let shape = ondjango_contract.t_list(ondjango_contract.t_record("Credential", [("sha256", ondjango_contract.t_string()), ("subject", ondjango_contract.t_string()), ("tenant", ondjango_contract.t_string()), ("permissions", ondjango_contract.t_list(ondjango_contract.t_string()))]))
+    let entries = unwrap_or(json.parse(text), nil)
+    if entries == nil {
+        return Err("ONDJANGO_TOKENS is not JSON")
+    }
+    let unknown = []
+    let list_ = match ondjango_contract.decode(shape, entries, "", unknown) { Ok(v) => { Ok(v) }, Err(why) => { Err("ONDJANGO_TOKENS: ${why}") } }?
+    if len(unknown) > 0 {
+        return Err("ONDJANGO_TOKENS: unknown field `${unknown[0]}`")
+    }
+    for (i, c) in list_.enumerate() {
+        let hex = c["sha256"].to_bytes().to_list().filter(fn(x) => (x >= 48 && x <= 57) || (x >= 97 && x <= 102))
+        if len(hex) != 64 || len(c["sha256"]) != 64 {
+            return Err("ONDJANGO_TOKENS: `sha256` of number ${i + 1} is not 64 lowercase hexadecimal digits")
+        }
+        if c["subject"].trim() == "" {
+            return Err("ONDJANGO_TOKENS: number ${i + 1} has an empty `subject`")
+        }
+        if c["sha256"] in known {
+            return Err("ONDJANGO_TOKENS: number ${i + 1} is there twice")
+        }
+        known[c["sha256"]] = (c["subject"], if c["tenant"] == "" { nil } else { c["tenant"] }, c["permissions"])
+    }
+    return Ok(known)
 }
 
 fn respond(status: int, kind: string, body, request_id: string) {
@@ -164,7 +199,8 @@ fn authenticate(app, headers) {
     if raw.slice(0, 7).lower() == "bearer " {
         let known = app.tokens.get(token_key(raw.slice(7, len(raw))))
         if known != nil {
-            return Ok(known)
+            let (subject, tenant, permissions) = known
+            return Ok(if tenant == nil { ondjango_contract.without_tenant(subject, permissions) } else { ondjango_contract.in_tenant(subject, tenant, permissions) })
         }
     }
     return Err(ondjango_contract.unauthorized("the presented credential did not authenticate").with_type("urn:seiva:credential-rejected"))

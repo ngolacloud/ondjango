@@ -11,17 +11,22 @@ import orders_facade
 import orders_infrastructure
 import orders_interface
 
-fn tokens() {
-    let known = {}
-    known[ondjango_http.token_key("shop-token")] = ondjango_contract.in_tenant("shopkeeper", "demo", ["inventory.read", "inventory.manage", "orders.read", "orders.manage"])
-    return known
-}
-
 /// Composes the service over `store`: the owner itself in a test, a `Remote` in a
 /// connection task.
 fn compose(store, known_tokens) {
     let uow = ondjango_store.unit_of_work(store)
     return ondjango_http.app("Ondjango service", "0.1.0", [ondjango_http.mount("v1", "Inventory", fn() => inventory_interface.module(inventory_infrastructure.stock_repository(), uow, ondjango_store.global_scope())), ondjango_http.mount("v1", "Orders", fn() => orders_interface.module(orders_infrastructure.order_repository(), uow, ondjango_store.tenant))], known_tokens).controlled([ondjango_http.limit("/v1", 30, nil)])
+}
+
+/// Every permission that some route asks for.
+fn permissions(app) {
+    let all = {}
+    for bound in app.build_all()? {
+        for m in bound.facade.methods {
+            all[m.requires] = true
+        }
+    }
+    return Ok(all.keys().sort())
 }
 
 /// `orders.placed.v1` → reserve every line, all of them or none.

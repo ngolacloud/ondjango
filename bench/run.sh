@@ -4,14 +4,14 @@
 # Extra Ayize builds: AYIZE_EXTRA="label=/path/to/ayize ..."
 set -euo pipefail
 cd "$(dirname "$0")"
-secs=${1:-2}; conns=${2:-32}; out=$(mktemp -d); addr=127.0.0.1:8197; pid=
+tokens=$(cat ../apps/shop_api/test_tokens.json); secs=${1:-2}; conns=${2:-32}; out=$(mktemp -d); addr=127.0.0.1:8197; pid=
 trap '[ -z "$pid" ] || kill "$pid" 2>/dev/null || true; rm -rf "$out"' EXIT
 (cd go && go build -o "$out/go" .); (cd load && go build -o "$out/load" .)
 
 measure() { # label, command...
   local label=$1; shift
   local t0; t0=$(python3 -c 'import time;print(time.time())')
-  ONDJANGO_RATE_LIMIT_MAX_REQUESTS=0 SHOP_API_RELAY=off SHOP_API_ADDR=$addr "$@" >"$out/log" 2>&1 & pid=$!
+  ONDJANGO_TOKENS=$tokens ONDJANGO_RATE_LIMIT_MAX_REQUESTS=0 SHOP_API_RELAY=off SHOP_API_ADDR=$addr "$@" >"$out/log" 2>&1 & pid=$!
   until curl -fs "http://$addr/health/live" >/dev/null 2>&1; do
     kill -0 "$pid" 2>/dev/null || { echo "$label did not start"; cat "$out/log"; exit 1; }; sleep 0.01
   done

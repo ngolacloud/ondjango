@@ -32,6 +32,7 @@ ORDERS, STOCK = 200, 1000
 def start(port, **settings):
     # Every client here has the same address, so they would share one budget.
     env = {"ONDJANGO_RATE_LIMIT_MAX_REQUESTS": "0", "ONDJANGO_SHUTDOWN_DRAIN_SECS": "1",
+           "ONDJANGO_TOKENS": open(os.path.join(HERE, "test_tokens.json")).read(),
            **os.environ, "SHOP_API_ADDR": f"127.0.0.1:{port}", **settings}
     log = open(os.path.join(os.environ.get("TMPDIR", "/tmp"), f"ondjango-e2e-{port}.log"), "a")
     child = subprocess.Popen([AYIZE, "run"], cwd=HERE, env=env, stdout=log, stderr=log)

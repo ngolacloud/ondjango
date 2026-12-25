@@ -18,6 +18,10 @@ import os
 import task
 import time
 
+fn tokens() {
+    return ondjango_http.credentials(io.read_to_string("test_tokens.json")?)?
+}
+
 fn fresh_store() {
     let address = os.env("TEST_DATABASE_URL")
     if address == nil {
@@ -57,7 +61,7 @@ fn send(store, verb, path, body, headers) {
     for (k, v) in headers {
         h[k] = v
     }
-    let app = shop.compose(store, shop.tokens())
+    let app = shop.compose(store, tokens())
     return ondjango_http.handle(app, {"method": verb, "path": path, "headers": h, "body": body})
 }
 
@@ -141,7 +145,7 @@ fn test_a_mount_that_disagrees_with_its_facade_fails_at_boot() {
 fn pinging(requires) {
     let ping = ondjango_contract.method("ping", requires, nil, ondjango_contract.t_string(), nil)
     let build = fn() => ondjango_contract.bind(ondjango_contract.facade("Probe", "v1", [ping]), {"ping": fn(_ctx, _cmd) => Ok("pong")})
-    return ondjango_http.app("t", "1", [ondjango_http.mount("v1", "Probe", build)], shop.tokens())
+    return ondjango_http.app("t", "1", [ondjango_http.mount("v1", "Probe", build)], tokens())
 }
 
 fn ping(app, headers) {
@@ -177,8 +181,8 @@ fn test_a_public_route_is_declared_and_documented_as_such() {
 fn test_permission_and_tenant_fail_closed() {
     let store = stocked(1)
     let known = {}
-    known[ondjango_http.token_key("reader")] = ondjango_contract.in_tenant("r", "demo", ["orders.read"])
-    known[ondjango_http.token_key("homeless")] = ondjango_contract.without_tenant("h", ["orders.manage"])
+    known[ondjango_http.token_key("reader")] = ("r", "demo", ["orders.read"])
+    known[ondjango_http.token_key("homeless")] = ("h", nil, ["orders.manage"])
     let app = shop.compose(store, known)
     let place = fn(token) => ondjango_http.handle(app, {"method": "POST", "path": "/v1/orders/place", "body": order(1), "headers": {"authorization": "Bearer ${token}"}})
     assert(place("reader")["status"] == 403, "no permission")
@@ -190,7 +194,7 @@ fn test_permission_and_tenant_fail_closed() {
 
 fn as_tenant(store, tenant) {
     let known = {}
-    known[ondjango_http.token_key("t")] = if tenant == nil { ondjango_contract.without_tenant("t", ["orders.manage", "orders.read"]) } else { ondjango_contract.in_tenant("t", tenant, ["orders.manage", "orders.read"]) }
+    known[ondjango_http.token_key("t")] = ("t", tenant, ["orders.manage", "orders.read"])
     let app = shop.compose(store, known)
     return fn(verb, path, body) => ondjango_http.handle(app, {"method": verb, "path": path, "body": body, "headers": {"authorization": "Bearer t", "idempotency-key": "same"}})
 }
@@ -434,7 +438,7 @@ fn test_who_a_budget_belongs_to() {
 }
 
 fn limited(max_requests, ping) {
-    return shop.compose(ondjango_store.memory(), shop.tokens()).behind(ondjango_edge.edge(limits(max_requests, false)), ping)
+    return shop.compose(ondjango_store.memory(), tokens()).behind(ondjango_edge.edge(limits(max_requests, false)), ping)
 }
 
 fn ask(app, path, token) {
@@ -777,7 +781,7 @@ fn test_a_deadline_during_an_outage_is_not_a_failure() {
 // ── what a route may use ──
 /// The shop with these limits on its routes, and an edge.
 fn held_to(store, controls) {
-    return shop.compose(store, shop.tokens()).behind(ondjango_edge.edge(ondjango_edge.defaults()), fn() => Ok(nil)).controlled(controls)
+    return shop.compose(store, tokens()).behind(ondjango_edge.edge(ondjango_edge.defaults()), fn() => Ok(nil)).controlled(controls)
 }
 
 fn call_of(path, body) {
@@ -871,6 +875,37 @@ fn test_a_limit_that_limits_nothing_stops_the_boot() {
         assert(is_err(boot(bad)) && str(boot(bad)).contains(why), "refused: ${boot(bad)}")
     }
     assert(shop.compose(ondjango_store.memory(), {}).controls[0].secs == 30, "the shop answers in time")
+}
+
+// ── who may call ──
+fn test_credentials_are_whole_or_stop_the_boot() {
+    let sha = ondjango_http.token_key("t")
+    let one = fn(sha, more) => "[{\"sha256\":\"${sha}\",\"subject\":\"ana\",\"tenant\":\"\",\"permissions\":[\"orders.read\"]${more}}]"
+    for none in [nil, "", "  ", "[]"] {
+        assert(ondjango_http.credentials(none) == Ok({}), "nobody")
+    }
+    let known = ondjango_http.credentials(one(sha, ""))?
+    assert(known[sha] == ("ana", nil, ["orders.read"]), "one, with no tenant: ${known}")
+    let twice = one(sha, "").replace("}]", "},") + one(sha, "").slice(1, len(one(sha, "")))
+    for (bad, why) in [("x", "not JSON"), ("{}", "ONDJANGO_TOKENS"), (one("t0ken-in-clear", ""), "number 1"), (one(sha.upper(), ""), "lowercase"), (one(sha, ",\"role\":\"root\""), "role"), (one(sha, "").replace("ana", " "), "subject"), (one(sha, "").replace("tenant", "tennant"), "tenant"), (twice, "twice")] {
+        let r = ondjango_http.credentials(bad)
+        assert(is_err(r) && str(r).contains(why) && !str(r).contains("t0ken"), "refused, without a word of what it holds: ${why}: ${r}")
+    }
+}
+
+fn test_without_credentials_nobody_gets_in() {
+    let app = shop.compose(ondjango_store.memory(), ondjango_http.credentials(nil)?)
+    for token in ["shop-token", "", ondjango_http.token_key("shop-token")] {
+        assert(ask(app, "/v1/orders", token)["status"] == 401, "refused: ${token}")
+    }
+    assert(ask(app, "/v1/orders", nil)["status"] == 401, "nor with none")
+    // The SHA-256 is in the environment of the service: knowing it must not be enough.
+    let known = shop.compose(ondjango_store.memory(), tokens())
+    assert(ask(known, "/v1/orders", ondjango_http.token_key("shop-token"))["status"] == 401, "the hash is not the token")
+}
+
+fn test_the_permissions_of_a_developer_are_those_the_routes_ask_for() {
+    assert(shop.permissions(shop.compose(ondjango_store.memory(), {})) == Ok(["inventory.manage", "inventory.read", "orders.manage", "orders.read"]), "all four")
 }
 
 // ── a store that fails ──

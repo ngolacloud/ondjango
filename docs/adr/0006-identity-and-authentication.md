@@ -17,7 +17,7 @@ A guarda de permissões precisa de um chamador verificado. O Seiva valida JWT as
 
 ## Estado da implementação
 
-Construído com tokens estáticos, guardados pelo SHA-256 (`ondjango_http.token_key`), para a procura não comparar o segredo. A stdlib da Ayize 0.54.0 tem SHA-2 e HMAC-SHA256, e não tem assinaturas assimétricas.
+Construído com tokens estáticos, guardados pelo SHA-256 (`ondjango_http.token_key`), para a procura não comparar o segredo, e entregues ao serviço em `ONDJANGO_TOKENS` ([ADR 0059](0059-development-token.md)). A stdlib da Ayize 0.54.0 tem SHA-2 e HMAC-SHA256, e não tem assinaturas assimétricas.
 
 ## Consequências
 
