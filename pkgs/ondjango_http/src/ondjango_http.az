@@ -23,6 +23,7 @@ struct App {
     limits: any
     metrics: any
     controls: any
+    trusting: bool
 }
 
 /// A module at its base path, built only when a request needs it: the app is composed
@@ -43,22 +44,28 @@ impl App {
     /// it reaches through `call`. `ping` is `fn() -> Result`: whether what the service
     /// cannot work without answers. Without an edge nothing is limited: only for tests.
     fn behind(self, edge, ping) {
-        return App { title: self.title, version: self.version, mounts: self.mounts, tokens: self.tokens, edge: edge, ping: ping, limits: self.limits, metrics: self.metrics, controls: self.controls }
+        return App { title: self.title, version: self.version, mounts: self.mounts, tokens: self.tokens, edge: edge, ping: ping, limits: self.limits, metrics: self.metrics, controls: self.controls, trusting: self.trusting }
     }
     /// The same app, whose limit is one for every replica that shares `limits`: it answers
     /// `call("hit", (client, most, window_ms))` with the milliseconds to wait, or 0. When
     /// it cannot answer, the request goes on: each replica still has its own limit.
     fn sharing(self, limits) {
-        return App { title: self.title, version: self.version, mounts: self.mounts, tokens: self.tokens, edge: self.edge, ping: self.ping, limits: limits, metrics: self.metrics, controls: self.controls }
+        return App { title: self.title, version: self.version, mounts: self.mounts, tokens: self.tokens, edge: self.edge, ping: self.ping, limits: limits, metrics: self.metrics, controls: self.controls, trusting: self.trusting }
     }
     /// The same app, which tells `metrics` (`ondjango_metrics`) of every request.
     fn measured(self, metrics) {
-        return App { title: self.title, version: self.version, mounts: self.mounts, tokens: self.tokens, edge: self.edge, ping: self.ping, limits: self.limits, metrics: metrics, controls: self.controls }
+        return App { title: self.title, version: self.version, mounts: self.mounts, tokens: self.tokens, edge: self.edge, ping: self.ping, limits: self.limits, metrics: metrics, controls: self.controls, trusting: self.trusting }
     }
     /// The same app, whose routes keep to `controls`, a list of `limit`. Each route takes
     /// the one with the longest prefix, alone.
     fn controlled(self, controls) {
-        return App { title: self.title, version: self.version, mounts: self.mounts, tokens: self.tokens, edge: self.edge, ping: self.ping, limits: self.limits, metrics: self.metrics, controls: controls }
+        return App { title: self.title, version: self.version, mounts: self.mounts, tokens: self.tokens, edge: self.edge, ping: self.ping, limits: self.limits, metrics: self.metrics, controls: controls, trusting: self.trusting }
+    }
+    /// The same app, which sends the answer of a handler without comparing it to the
+    /// output of its method. For production: there the work is done and committed, and a
+    /// client is better off with an odd field than with a 500 that makes it try again.
+    fn trusting_answers(self) {
+        return App { title: self.title, version: self.version, mounts: self.mounts, tokens: self.tokens, edge: self.edge, ping: self.ping, limits: self.limits, metrics: self.metrics, controls: self.controls, trusting: true }
     }
     /// Builds every module. Call it once at boot, so a facade with a missing handler, or
     /// a limit on no route, stops the service instead of failing its first request.
@@ -133,8 +140,10 @@ fn limit_of(controls, template: string) {
 /// `tokens` maps the SHA-256 of a bearer token (`token_key`) to `(subject, tenant or
 /// nil, permissions)`, plain values that can cross to the task of a connection. So the
 /// lookup never compares the secret itself.
+/// It compares every answer to the contract until told otherwise (`trusting_answers`), so
+/// that a test does so without asking.
 fn app(title: string, version: string, mounts, tokens) {
-    return App { title: title, version: version, mounts: mounts, tokens: tokens, edge: nil, ping: nil, limits: nil, metrics: nil, controls: [] }
+    return App { title: title, version: version, mounts: mounts, tokens: tokens, edge: nil, ping: nil, limits: nil, metrics: nil, controls: [], trusting: false }
 }
 
 fn token_key(token: string) -> string {
@@ -450,6 +459,10 @@ fn answer(app, req, seen) {
                     let run = bound.handlers[m.name]
                     match controlled(app, limit_of(app.controls, route["path"]), fn() => run(ctx, cmd)) {
                         Ok(body) => {
+                            if !app.trusting {
+                                let wrong = ondjango_contract.mismatch(m.output, body, "body")
+                                assert(wrong == "", "the answer of ${bound.facade.name}.${m.name} is not what its contract says: ${wrong}")
+                            }
                             return respond(route["status"], "application/json", body, request_id)
                         }
                         Err(p) => {

@@ -375,6 +375,41 @@ fn decode(s, v, path: string, unknown) {
     return Ok(out)
 }
 
+/// Where `v`, on its way out, is not exactly what `s` publishes, or "". Stricter than
+/// `decode`, which takes what a client may write in two ways: an id here is its canonical
+/// string. It names the place and the types, never the value, which may be private.
+fn mismatch(s, v, at: string) -> string {
+    let kind = s["kind"]
+    let t = json_type(v)
+    if kind == "list" && t == "list" {
+        for (i, item) in v.enumerate() {
+            let wrong = mismatch(s["items"], item, "${at}[${i}]")
+            if wrong != "" {
+                return wrong
+            }
+        }
+        return ""
+    }
+    if kind == "record" && t == "map" {
+        let known = {}
+        for (name, field) in s["fields"] {
+            known[name] = true
+            let wrong = if name in v { mismatch(field, v[name], "${at}.${name}") } else { "`${at}.${name}` is missing" }
+            if wrong != "" {
+                return wrong
+            }
+        }
+        for k in v.keys() {
+            if !(k in known) {
+                return "`${at}.${k}` is not in the schema"
+            }
+        }
+        return ""
+    }
+    let fits = match decode(s, v, "", []) { Ok(same) => { kind == "u128" || same == v }, Err(_) => { false } }
+    return if fits { "" } else { "`${at}` must be ${kind}, and is ${t}" }
+}
+
 // ── Events ─────────────────────────────────────────────────────────────────
 /// An event a module publishes: as much a contract as a route. A change its readers
 /// would not survive is another topic, `….v2`, published beside this one.

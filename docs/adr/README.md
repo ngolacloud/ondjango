@@ -6,8 +6,8 @@ passa a ser em Ayize. Os que começam em 0100 são do Ondjango. O 0023 e os 0051
 
 | Estado | Quer dizer | Quantos |
 |---|---|---|
-| Aceite, construído | decidido, e o código está cá | 23 |
-| Aceite, construído em parte | decidido; o ADR diz o que falta | 9 |
+| Aceite, construído | decidido, e o código está cá | 24 |
+| Aceite, construído em parte | decidido; o ADR diz o que falta | 8 |
 | Proposto | desenho por aprovar, sem código | 23 |
 | Bloqueado pela Ayize | falta algo na linguagem ou na stdlib; o ADR diz o quê | 7 |
 | Não se aplica | só faz sentido em Rust | 1 |
@@ -17,7 +17,7 @@ O estado descreve o código em 2026-12-24, com a Ayize 0.54.0 e o Seiva 0.5.1. Q
 
 ## Por onde começar
 
-1. [ADR 0025](0025-wire-schema-serde-fidelity.md): a resposta também cumprir o esquema, e não só o pedido.
+1. [ADR 0011](0011-durable-idempotency.md): a idempotência passar para um pacote comum, e os registos expirados serem apagados.
 
 O que mais desbloqueava, do lado da Ayize: assinaturas RS256 e ES256, cifra autenticada, Argon2, e
 respostas enviadas aos poucos no `http.serve`.
@@ -49,7 +49,7 @@ respostas enviadas aos poucos no `http.serve`.
 | [0021](0021-in-process-event-bus-and-choreography.md) | Eventos no processo e coreografia | Aceite, construído |
 | [0022](0022-seed-and-demo-data-as-csv.md) | Dados iniciais em CSV | Proposto |
 | [0024](0024-project-kinds.md) | Tipos de projecto | Proposto |
-| [0025](0025-wire-schema-serde-fidelity.md) | O que sai também cumpre o esquema | Aceite, construído em parte |
+| [0025](0025-wire-schema-serde-fidelity.md) | O que sai também cumpre o esquema | Aceite, construído |
 | [0026](0026-per-route-load-control.md) | Controlo de carga por rota | Aceite, construído |
 | [0027](0027-native-observability.md) | Observabilidade | Aceite, construído |
 | [0028](0028-worker-concurrency-safety.md) | Vários workers sem efeitos repetidos | Aceite, construído |
