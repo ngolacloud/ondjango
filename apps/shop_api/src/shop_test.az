@@ -178,6 +178,43 @@ fn test_a_public_route_is_declared_and_documented_as_such() {
     assert(ping(pinging("probe.ping"), {})["status"] == 401, "a guarded one does ask")
 }
 
+// ── what goes out ──
+fn test_an_answer_is_exactly_what_its_schema_says() {
+    let s = ondjango_contract.t_record("Dto", [("id", ondjango_contract.t_wire_id()), ("lines", ondjango_contract.t_list(ondjango_contract.t_record("Line", [("qty", ondjango_contract.t_u64())]))), ("note", ondjango_contract.t_string())])
+    let good = fn() => {"id": "7", "lines": [{"qty": 1}, {"qty": 2}], "note": "secret"}
+    assert(ondjango_contract.mismatch(s, good(), "body") == "", "the right one")
+    let spoiled = fn(name, value) {
+        let v = good()
+        v[name] = value
+        return ondjango_contract.mismatch(s, v, "body")
+    }
+    // A client may send an id as a number or with zeros; the document promises a string.
+    for (name, value, why) in [("id", 7, "`body.id` must be wire_id, and is integer"), ("id", "007", "`body.id`"), ("id", "x", "`body.id`"), ("note", nil, "`body.note` must be string, and is nil"), ("nota", "a", "`body.nota` is not in the schema"), ("lines", [{"qty": 1}, {"qty": -2}], "`body.lines[1].qty`"), ("lines", [{"qty": 1.0}], "float"), ("lines", {}, "`body.lines` must be list, and is map"), ("lines", [{"qtd": 1}], "`body.lines[0].qty` is missing")] {
+        let wrong = spoiled(name, value)
+        assert(wrong.contains(why), "${name}: ${why}: ${wrong}")
+    }
+    assert(!spoiled("id", "secret").contains("secret"), "the value is not in the message")
+}
+
+fn test_a_product_nobody_stocked_has_none_available() {
+    let r = post(ondjango_store.memory(), "/v1/inventories/available", "{\"id\":9}")
+    assert(r["status"] == 200 && r["body"] == {"product_id": "9", "available": 0}, "none, and as the contract says: ${r}")
+}
+
+fn test_an_app_checks_its_answers_unless_told_to_trust_them() {
+    let answering = fn(out) {
+        let ping = ondjango_contract.method("ping", ondjango_contract.public(), nil, ondjango_contract.t_string(), nil)
+        let build = fn() => ondjango_contract.bind(ondjango_contract.facade("Probe", "v1", [ping]), {"ping": fn(_ctx, _cmd) => Ok(out)})
+        return ondjango_http.app("t", "1", [ondjango_http.mount("v1", "Probe", build)], {})
+    }
+    let wrong = task.guard(fn() => ping(answering(42), {}))
+    assert(is_err(wrong) && str(wrong).contains("Probe.ping") && str(wrong).contains("`body` must be string"), "says where: ${wrong}")
+    assert(ping(answering(42).trusting_answers(), {})["body"] == 42, "as it is")
+    // What the others return must keep it.
+    let all = answering(42).trusting_answers().controlled([]).sharing(nil).measured(nil).behind(nil, nil)
+    assert(ping(all, {})["status"] == 200, "still trusting")
+}
+
 fn test_permission_and_tenant_fail_closed() {
     let store = stocked(1)
     let known = {}

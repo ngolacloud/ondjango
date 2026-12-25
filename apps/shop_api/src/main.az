@@ -6,6 +6,8 @@
 // SHOP_API_DB_CONNECTIONS  how many connections to it (default 4)
 // ONDJANGO_TOKENS  who may call: see `ondjango_http.credentials`. Without it, nobody;
 //                 `./dev.sh start` gives it one token of your own
+// ONDJANGO_CHECK_ANSWERS  "on" compares every answer to its contract, and one that
+//                 differs is a 500: for development and tests, as `./dev.sh start` does
 // ONDJANGO_METRICS_ADDR  serves /metrics there, to anyone: never a public address
 // ONDJANGO_…      the limiter and the shutdown: see `ondjango_edge.settings`
 import shop
@@ -23,9 +25,10 @@ import time
 // These must live here: `spawn` and `http.serve` only reach top-level functions
 // of the main program.
 fn on_request(req, inboxes) {
-    let (inbox, edge_inbox, limits_inbox, metrics_inbox, tokens) = inboxes
+    let (inbox, edge_inbox, limits_inbox, metrics_inbox, tokens, checking) = inboxes
     let store = ondjango_store.traced(ondjango_store.remote(inbox), ondjango_http.trace_of(req["headers"]))
-    let composed = shop.compose(store, tokens).behind(ondjango_store.remote(edge_inbox), fn() => store.call("ping", nil))
+    let app = shop.compose(store, tokens)
+    let composed = (if checking { app } else { app.trusting_answers() }).behind(ondjango_store.remote(edge_inbox), fn() => store.call("ping", nil))
     let limited = if limits_inbox == nil { composed } else { composed.sharing(ondjango_store.remote(limits_inbox)) }
     return ondjango_http.handle(if metrics_inbox == nil { limited } else { limited.measured(ondjango_store.remote(metrics_inbox)) }, req)
 }
@@ -114,7 +117,7 @@ fn database(address, inbox) {
 }
 
 fn listen(addr, inboxes, serving, done, stores) {
-    let (inbox, _edge, _limits, _metrics, _tokens) = inboxes
+    let (inbox, _edge, _limits, _metrics, _tokens, _checking) = inboxes
     let ended = ondjango_http.listen(addr, on_request, inboxes, serving)
     done <- (is_ok(ended), str(ended))
     for _i in 0..stores {
@@ -164,7 +167,7 @@ fn main() {
     }
     spawn edge(edge_inbox)
     spawn shutdown(context.with_signal(["INT", "TERM"]), serving, edge_inbox, settings.drain_secs)
-    spawn listen(setting("SHOP_API_ADDR", "127.0.0.1:8090"), (inbox, edge_inbox, limits_inbox, metrics_inbox, tokens), serving, done, stores)
+    spawn listen(setting("SHOP_API_ADDR", "127.0.0.1:8090"), (inbox, edge_inbox, limits_inbox, metrics_inbox, tokens, os.env("ONDJANGO_CHECK_ANSWERS") == "on"), serving, done, stores)
     if os.env("SHOP_API_RELAY") != "off" {
         spawn relay(inbox, metrics_inbox)
     }

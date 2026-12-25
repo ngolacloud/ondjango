@@ -39,6 +39,7 @@ case "${1:-}" in
       ONDJANGO_TOKENS=$(cd apps/shop_api && DEV_SHA256=$sha "$AYIZE" run src/dev_credentials.az)
       export ONDJANGO_TOKENS
     fi
+    export ONDJANGO_CHECK_ANSWERS=${ONDJANGO_CHECK_ANSWERS-on}
     cd apps/shop_api && exec "$AYIZE" run ;;
   *) fail "use: ./dev.sh start | token" ;;
 esac
