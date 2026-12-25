@@ -8,7 +8,9 @@ fn compose(store) {
     known[ondjango_http.token_key("all")] = ("writer", "demo", ["bookmarks.read", "bookmarks.create"])
     known[ondjango_http.token_key("read")] = ("reader", "demo", ["bookmarks.read"])
     let uow = ondjango_store.unit_of_work(store)
-    return ondjango_http.app("Bookmarks", "0.1.0", [ondjango_http.mount("v1", "Bookmarks", fn() => bookmarks.module(bookmarks.record_repository(), uow, ondjango_store.global_scope()))], known)
+    // ondjango:allow-global — a demo with one tenant
+    let scope = ondjango_store.global_scope()
+    return ondjango_http.app("Bookmarks", "0.1.0", [ondjango_http.mount("v1", "Bookmarks", fn() => bookmarks.module(bookmarks.record_repository(), uow, scope))], known)
 }
 
 fn ask(app, verb: string, path: string, token: string, body) {

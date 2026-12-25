@@ -1,4 +1,5 @@
-// Layer rule (ADR 0003, ADR 0058), read from the imports.
+// Layer rule (ADR 0003, ADR 0058), read from the imports, and the rule of the global
+// scope (ADR 0029), read from the lines.
 //
 // ayize run lint.az
 //
@@ -115,6 +116,45 @@ fn check_lite(root, module, manifest, modules) {
     return problems
 }
 
+/// The reason in `// ondjango:allow-global — reason`, or "".
+fn allowed_because(line) -> string {
+    let parts = line.split("// ondjango:allow-global — ")
+    return if len(parts) == 2 { parts[1].trim() } else { "" }
+}
+
+/// Whether the line gives a scope another tenant: `x.tenant = …` or `+=`, and not `==`.
+fn sets_tenant(line) -> bool {
+    let parts = line.split(".tenant").map(fn(p) => p.trim())
+    return len(parts.slice(1, len(parts)).filter(fn(p) => p.starts_with("+=") || (p.starts_with("=") && !p.starts_with("==")))) > 0
+}
+
+/// The global scope sees past the wall between tenants. A module never names it: it takes
+/// the scope it is given. Elsewhere each use says why, on its line or on a comment above.
+/// Any line with the name counts, a string too; only a line that is all comment does not.
+fn check_scope(path, in_module) {
+    let problems = []
+    let mut above = ""
+    for (i, line) in io.read_to_string(path)?.lines().enumerate() {
+        let at = "${path}:${i + 1}"
+        let comment = line.trim().starts_with("//")
+        let uses = if comment || line.starts_with("fn global_scope()") { 0 } else { len(line.split("global_scope")) - 1 }
+        if in_module && uses > 0 {
+            problems.push("${at}: a module must not name the global scope; the root gives it one")
+        }
+        if in_module && !comment && sets_tenant(line) {
+            problems.push("${at}: a module must not change the tenant of a scope")
+        }
+        if !in_module && uses > 0 && allowed_because(line) == "" && allowed_because(above) == "" {
+            problems.push("${at}: say why with `// ondjango:allow-global — reason`, here or on the line above, or use `tenant`")
+        }
+        if !in_module && uses > 1 {
+            problems.push("${at}: one global scope a line, so that each has its reason")
+        }
+        above = if comment { line } else { "" }
+    }
+    return problems
+}
+
 fn main() {
     let problems = []
     let packages = []
@@ -125,6 +165,7 @@ fn main() {
     }
     let modules = packages.map(fn(p) => p[1])
     let mut lite = 0
+    let mut scanned = 0
     for (group, package) in packages {
         let root = "${group}/${package}"
         let manifest = io.read_to_string("${root}/Ayize.toml")?
@@ -146,9 +187,20 @@ fn main() {
             problems.push(p)
         }
     }
+    for group in ["pkgs", "shop", "examples", "apps"] {
+        for path in fs.walk(group)?.sort() {
+            // `ayize_modules` holds links to the packages, which are read where they are.
+            if path.ends_with(".az") && !path.ends_with("_test.az") && !path.contains("/ayize_modules/") && !path.contains("/build/") {
+                scanned += 1
+                for p in check_scope(path, group == "shop" || group == "examples") {
+                    problems.push(p)
+                }
+            }
+        }
+    }
     for p in problems {
         print("FAIL ${p}")
     }
-    print("${len(packages)} packages, ${lite} of them a whole module, ${len(problems)} problem(s)")
+    print("${len(packages)} packages, ${lite} of them a whole module, ${scanned} files, ${len(problems)} problem(s)")
     os.exit(if len(problems) == 0 && len(packages) > 0 { 0 } else { 1 })
 }
