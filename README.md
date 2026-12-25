@@ -14,9 +14,9 @@ extensão OpenAPI `x-seiva-requires`: um cliente do Seiva funciona sem mudar nad
 O juiz é o Seiva em Rust: os dois serviços recebem os mesmos pedidos e têm de responder o
 mesmo.
 
-> **Ainda não serve para produção.** Não valida JWT, só tokens fixos
-> ([ADR 0006](docs/adr/0006-identity-and-authentication.md)). O `shop_api` é um exemplo, com um
-> token escrito no código: não o exponhas na rede.
+> **Ainda não serve para produção.** Não valida JWT, só tokens fixos,
+> dados na configuração ([ADR 0006](docs/adr/0006-identity-and-authentication.md)). O `shop_api` é
+> um exemplo: não o exponhas na rede.
 
 As decisões estão em [`docs/adr`](docs/adr/README.md): uma por cada ADR do Seiva, mais as próprias.
 
@@ -71,8 +71,13 @@ traces, CLI, os módulos `catalog`, `payments` e `notifications`, e os restantes
 Precisa da [Ayize 0.54.0](https://github.com/angolardevops/ayize/releases/tag/v0.54.0).
 
 ```sh
-cd apps/shop_api && ayize run      # http://127.0.0.1:8090, token: shop-token
+./dev.sh start      # http://127.0.0.1:8090
+curl -H "Authorization: Bearer $(./dev.sh token)" http://127.0.0.1:8090/v1/orders   # noutro terminal
 ```
+
+O token é gerado no primeiro uso e é só desta cópia do código. Fora do teu computador, quem pode
+chamar vem em `ONDJANGO_TOKENS` ([ADR 0059](docs/adr/0059-development-token.md)); sem ela, todas as
+rotas guardadas respondem `401`.
 
 Assim, os dados ficam em memória. Para os guardar em PostgreSQL, aplica as migrações uma vez e
 indica a base de dados:
@@ -83,7 +88,7 @@ psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -1 \
   -f pkgs/ondjango_postgres/migrations/0001_store.sql \
   -f pkgs/ondjango_postgres/migrations/0002_rate_limits.sql \
   -f pkgs/ondjango_postgres/migrations/0003_event_trace.sql
-cd apps/shop_api && ayize run
+./dev.sh start
 ```
 
 Todos os portões:

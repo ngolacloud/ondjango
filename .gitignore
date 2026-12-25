@@ -4,3 +4,4 @@ Ayize.lock
 __pycache__/
 .seiva/
 oracle/
+.dev/

@@ -1,0 +1,1 @@
+[{"sha256":"88cc4600551e64b7cb97dd7f63ebad405255e5d17bdd71ee9fe1ed5cc20d0b3b","subject":"shopkeeper","tenant":"demo","permissions":["inventory.read","inventory.manage","orders.read","orders.manage"]}]
