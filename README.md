@@ -14,9 +14,9 @@ extensão OpenAPI `x-seiva-requires`: um cliente do Seiva funciona sem mudar nad
 O juiz é o Seiva em Rust: os dois serviços recebem os mesmos pedidos e têm de responder o
 mesmo.
 
-> **Ainda não serve para produção.** Um erro de execução num
-> subscritor pára a entrega de eventos ([ADR 0106](docs/adr/0106-contain-subscriber-errors.md)). O
-> `shop_api` é um exemplo, com um token escrito no código: não o exponhas na rede.
+> **Ainda não serve para produção.** Não valida JWT, só tokens fixos
+> ([ADR 0006](docs/adr/0006-identity-and-authentication.md)). O `shop_api` é um exemplo, com um
+> token escrito no código: não o exponhas na rede.
 
 As decisões estão em [`docs/adr`](docs/adr/README.md): uma por cada ADR do Seiva, mais as próprias.
 
@@ -42,7 +42,7 @@ O Ondjango segue **uma** versão do Seiva e **uma** da Ayize, escritas em `versi
 | É correcta sob concorrência? | **Sim, no que se mediu.** 50 clientes, 300 unidades: exactamente 300 reservas e uma encomenda por chave, também com 8 núcleos |
 | Tem o desempenho do Rust e do Go? | **Não.** Nas rotas com lógica, 4 a 9 vezes menos pedidos/s, e 1,5 a 4 vezes com `AYIZE_PROCS=8` |
 | Tem o desempenho do Python? | **Por omissão não**: 0,3 a 0,9 vezes o Python. Com `AYIZE_PROCS=8`, 0,5 a 2,4 vezes, conforme a rota e a ronda |
-| Está pronta para produção? | **Ainda não.** As três lacunas da Ayize que bloqueavam estão corrigidas na 0.54.0. Falta conter os erros dos subscritores ([ADR 0106](docs/adr/0106-contain-subscriber-errors.md)), que já se pode fazer, e validar JWT, que espera por RS256 e ES256 na Ayize |
+| Está pronta para produção? | **Ainda não.** As três lacunas da Ayize que bloqueavam estão corrigidas na 0.54.0. Falta validar JWT, que espera por RS256 e ES256 na Ayize, e um prazo por entrega: um subscritor que nunca acabe pára os eventos |
 
 ## O que está portado
 
@@ -162,8 +162,7 @@ Todas confirmadas a correr código. As marcadas com ● foram repetidas na 0.54.
 1. ● **Closures num handler faziam a memória crescer sem parar** (angolardevops/ayize#559). Agora
    estabiliza. Reprodução em `gaps/closure_cycle_leak.az`.
 2. ● **Um erro não se continha sem perder a tarefa** (angolardevops/ayize#562). `task.guard`
-   contém-no. Aqui aplica-se com o [ADR 0106](docs/adr/0106-contain-subscriber-errors.md), ainda
-   por fazer.
+   contém-no, e é o que protege a entrega de eventos ([ADR 0106](docs/adr/0106-contain-subscriber-errors.md)).
 3. ● **`ayize build` esquecia ficheiros** (angolardevops/ayize#566). O `shop_api` construído
    responde, e dois pacotes com um ficheiro do mesmo nome usam cada um o seu.
 
