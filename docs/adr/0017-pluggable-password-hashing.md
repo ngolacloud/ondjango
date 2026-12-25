@@ -14,7 +14,7 @@ O desenho é o do Seiva: uma lista ordenada de algoritmos, o primeiro para as no
 
 ## Estado da implementação
 
-Bloqueado: a stdlib da Ayize 0.53.0 não tem Argon2, scrypt nem bcrypt.
+Bloqueado: a stdlib da Ayize 0.54.0 não tem Argon2, scrypt nem bcrypt.
 
 ## Consequências
 

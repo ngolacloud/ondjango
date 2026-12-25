@@ -14,8 +14,8 @@ A entrega corre dentro de `task.guard`, que transforma o erro num `Err`. A parti
 
 ## Estado da implementação
 
-Experimentado e não aplicado. Numa cópia, com a Ayize do `main`, o relay sobrevive e o evento vai para as *dead letters*; sem isto, morre. O `task.guard` (AEP-0042) está no `main` da Ayize e não na 0.53.0.
+Experimentado e não aplicado. Numa cópia, com a Ayize do `main` de 2026-12-23, o relay sobrevive e o evento vai para as *dead letters*; sem isto, morre. O `task.guard` (AEP-0042) saiu na 0.54.0, que é a versão que o Ondjango já usa: pode fazer-se.
 
 ## Consequências
 
-Aplica-se quando sair a versão da Ayize que o traz, que passa a ser a mínima.
+A Ayize 0.54.0 passa a ser a mínima.

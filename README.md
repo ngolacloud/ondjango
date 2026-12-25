@@ -28,21 +28,21 @@ São três produtos, cada um com o seu número. Não têm de coincidir.
 |---|---|
 | Ondjango | 0.1.0 |
 | Seiva (Rust) | 0.5.1 |
-| Ayize (linguagem) | 0.53.0 |
+| Ayize (linguagem) | 0.54.0 |
 
 O Ondjango segue **uma** versão do Seiva e **uma** da Ayize, escritas em `versions.env`. O
 `check.sh` falha se algum ficheiro, o serviço ou a Ayize instalada disser outra coisa.
 
-## Veredicto (2026-12-23, Ayize 0.53.0 e `main` em `6b9197ca`)
+## Veredicto (2026-12-25, Ayize 0.54.0)
 
 | Pergunta | Resposta |
 |---|---|
 | Consegue exprimir a arquitectura do Seiva? | **Sim.** Cinco camadas, contrato único, outbox, coreografia por eventos |
 | Dá as mesmas respostas que o Rust? | **Quase.** 44 de 53 verificações idênticas, incluindo o `openapi.json` (só mudam o nome e a versão do serviço); 9 diferenças, todas declaradas |
-| É correcta sob concorrência? | **Sim, no que se mediu.** 50 clientes, 300 unidades: exactamente 300 reservas e uma encomenda por chave, também com 8 núcleos no `main` |
-| Tem o desempenho do Rust e do Go? | **Não.** Nas rotas com lógica, 8 a 23 vezes menos pedidos/s na 0.53.0, e 2 a 6 vezes no `main` |
-| Tem o desempenho do Python? | **Na 0.53.0 não. No `main`, 0,6 a 1,4 vezes o Python**, conforme a rota e a ronda |
-| Está pronta para produção? | **Ainda não.** Do lado da Ayize, as três lacunas que bloqueavam têm correcção, por lançar. Do lado do Ondjango falta conter os erros dos subscritores, que espera por essa versão, e validar JWT |
+| É correcta sob concorrência? | **Sim, no que se mediu.** 50 clientes, 300 unidades: exactamente 300 reservas e uma encomenda por chave, também com 8 núcleos |
+| Tem o desempenho do Rust e do Go? | **Não.** Nas rotas com lógica, 4 a 9 vezes menos pedidos/s, e 1,5 a 4 vezes com `AYIZE_PROCS=8` |
+| Tem o desempenho do Python? | **Por omissão não**: 0,3 a 0,9 vezes o Python. Com `AYIZE_PROCS=8`, 0,5 a 2,4 vezes, conforme a rota e a ronda |
+| Está pronta para produção? | **Ainda não.** As três lacunas da Ayize que bloqueavam estão corrigidas na 0.54.0. Falta conter os erros dos subscritores ([ADR 0106](docs/adr/0106-contain-subscriber-errors.md)), que já se pode fazer, e validar JWT, que espera por RS256 e ES256 na Ayize |
 
 ## O que está portado
 
@@ -66,7 +66,7 @@ traces, CLI, os módulos `catalog`, `payments` e `notifications`, e os restantes
 
 ## Correr
 
-Precisa da [Ayize 0.53.0](https://github.com/angolardevops/ayize/releases/tag/v0.53.0).
+Precisa da [Ayize 0.54.0](https://github.com/angolardevops/ayize/releases/tag/v0.54.0).
 
 ```sh
 cd apps/shop_api && ayize run      # http://127.0.0.1:8090, token: shop-token
@@ -125,53 +125,47 @@ deixe de existir também, para a lista não envelhecer.
 
 ## Desempenho
 
-Medido antes da correcção da lacuna 1.
-
-Apple M5 Pro, 32 ligações keep-alive, 2 s por medição, um servidor de cada vez, com o
-gerador de carga na mesma máquina. Pedidos por segundo, primeira e segunda ronda:
+Medido em 2026-12-25 com a Ayize 0.54.0 publicada. Apple M5 Pro, 32 ligações keep-alive, 2 s por
+medição, um servidor de cada vez, com o gerador de carga na mesma máquina. Pedidos por
+segundo, primeira e segunda ronda:
 
 | Servidor | `health` | `available` (leitura) | `reserve` (escrita) | Memória no fim |
 |---|---|---|---|---|
-| Rust (Seiva) | 45 mil · 55 mil | 42 mil · 50 mil | 40 mil · 50 mil | 8 · 7 MB |
-| Go (`net/http`) | 65 mil · 62 mil | 49 mil · 53 mil | 44 mil · 58 mil | 25 · 25 MB |
-| Python (stdlib, threads) | 26 mil · 16 mil | 24 mil · 13 mil | 21 mil · 13 mil | 30 · 30 MB |
-| Ayize 0.53.0 | 8 mil · 11 mil | 5,2 mil · 3,3 mil | 4,1 mil · 2,5 mil | 173 · 106 MB |
-| Ayize `main`, `AYIZE_PROCS=8` | 26 mil · 40 mil | 17 mil · 18 mil | 12 mil · 10 mil | 609 · 234 MB |
+| Rust (Seiva) | 54 mil · 28 mil | 29 mil · 42 mil | 33 mil · 50 mil | 7 · 7 MB |
+| Go (`net/http`) | 59 mil · 35 mil | 28 mil · 37 mil | 46 mil · 43 mil | 25 · 25 MB |
+| Python (stdlib, threads) | 14 mil · 13 mil | 8 mil · 17 mil | 21 mil · 19 mil | 30 · 30 MB |
+| Ayize 0.54.0 | 16 mil · 15 mil | 7,4 mil · 6,6 mil | 5,3 mil · 5,5 mil | 426 · 424 MB |
+| Ayize 0.54.0, `AYIZE_PROCS=8` | 31 mil · 29 mil | 19 mil · 15 mil | 11 mil · 13 mil | 604 · 599 MB |
 
 Como ler:
 
-- **São ordens de grandeza.** A máquina tinha outra carga (média de 6 a 9) e as rondas
-  variam até 2 vezes. Entre elas mudou também o port, que passou a montar só o módulo
-  pedido.
+- **São ordens de grandeza.** A máquina tinha outra carga (média de 4 a 17) e estava a
+  bateria; as rondas variam até 2 vezes.
 - **O gerador pode ser o tecto do Rust e do Go.** A distância real pode ser maior.
 - **O Python é a stdlib com threads**, não FastAPI com uvicorn.
-- **O servidor da Ayize não é o problema.** Um `http.serve` com resposta fixa deu 44 mil
-  pedidos/s na 0.53.0. O custo está em interpretar o código do framework.
+- **O servidor da Ayize não é o problema.** O custo está em interpretar o código do
+  framework.
+- **A memória é alta, mas estabiliza.** Com leituras seguidas, ficou nos 399 MB ao fim de 9 s e aí
+  se manteve até aos 21 s.
+- **`{"workers": N}` do `http.serve` não serve aqui**: dentro do handler não há canais, e é por um
+  canal que se chega ao store.
 - **O AOT não foi medido.**
 
 Repetir: `RUST=<shop-api sem limitador de taxa> bench/run.sh`.
 
 ## Lacunas da Ayize, por prioridade
 
-Todas confirmadas a correr código. As marcadas com ● foram repetidas no `main`.
+Todas confirmadas a correr código. As marcadas com ● foram repetidas na 0.54.0.
 
-### Bloqueiam produção
+### Corrigidas na 0.54.0
 
-1. ● **Closures num handler faziam a memória crescer sem parar.** *Corrigido no `main` da Ayize
-   (`7f57bf16`, angolardevops/ayize#559); a 0.53.0 ainda tem a fuga.* Cada ligação é uma
-   tarefa que acaba ao fim de 1000 pedidos, e os ciclos por recolher perdiam-se com ela. Em
-   30 s, com 16 ligações e 8 threads, a memória subia de 99 para 707 MB; agora estabiliza
-   entre 120 e 172 MB. Reprodução em `gaps/closure_cycle_leak.az`.
-2. ● **Um erro não se contém sem perder a tarefa.** *Corrigido em 2026-12-23: a primeira versão
-   dizia que não havia forma nenhuma de recuperar, e estava errada.* `let t = spawn f(x)` e
-   `t.wait()` devolvem `Err` se `f` falhar, já na 0.53.0. Falta o mesmo dentro de uma tarefa:
-   a que é dona do estado perde-o ao falhar, e uma biblioteca não consegue isolar uma closure
-   do utilizador. *Resolvido no `main` da Ayize com `task.guard` (AEP-0042,
-   angolardevops/ayize#562), por lançar.* Aqui aplica-se com o
-   [ADR 0106](docs/adr/0106-contain-subscriber-errors.md).
-3. ● **`ayize build` esquece ficheiros.** Uma biblioteca com mais de um ficheiro corre com
-   `ayize run`, mas o binário falha ao arrancar com `E0426`. Se dois pacotes tiverem um ficheiro
-   com o mesmo nome, usa o errado sem dar erro. *Correcção em revisão: angolardevops/ayize#566.*
+1. ● **Closures num handler faziam a memória crescer sem parar** (angolardevops/ayize#559). Agora
+   estabiliza. Reprodução em `gaps/closure_cycle_leak.az`.
+2. ● **Um erro não se continha sem perder a tarefa** (angolardevops/ayize#562). `task.guard`
+   contém-no. Aqui aplica-se com o [ADR 0106](docs/adr/0106-contain-subscriber-errors.md), ainda
+   por fazer.
+3. ● **`ayize build` esquecia ficheiros** (angolardevops/ayize#566). O `shop_api` construído
+   responde, e dois pacotes com um ficheiro do mesmo nome usam cada um o seu.
 
 ### Obrigam a contornar no desenho de bibliotecas
 
@@ -183,7 +177,7 @@ Todas confirmadas a correr código. As marcadas com ● foram repetidas no `main
    anotações onde mais interessam, nas fronteiras.
 6. ● **`ayize check` só analisa um ficheiro.** Um nome inexistente num módulo importado, ou
    uma função que a stdlib não tem (`fs.nope`), só aparece a correr.
-7. **`ayize test` não resolve dependências transitivas** a partir do `Ayize.toml`, ao
+7. ● **`ayize test` não resolve dependências transitivas** a partir do `Ayize.toml`, ao
    contrário do `ayize run`. O `check.sh` contorna-o com `ayize update` em cada pacote.
 8. **Sem macros, e `reflect` não dá os tipos dos campos.** Não se consegue derivar o
    esquema de um DTO; escreve-se à mão.

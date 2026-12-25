@@ -14,7 +14,7 @@ Um módulo pode ser um pacote com cinco ficheiros, um por camada. O `lint.az` ap
 
 ## Estado da implementação
 
-Nada construído. Precisa de uma versão da Ayize com a correcção do `ayize build` (angolardevops/ayize#566): na 0.53.0, o executável não leva os ficheiros internos de um pacote.
+Nada construído. O que o impedia, o `ayize build` esquecer os ficheiros internos de um pacote, está corrigido na Ayize 0.54.0 (angolardevops/ayize#566).
 
 ## Consequências
 
