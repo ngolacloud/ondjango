@@ -1,0 +1,8 @@
+// Interface of `bookmarks`: exposes the service through its facade. The root picks the
+// adapters; this layer names neither `domain` nor `infrastructure`.
+import bookmarks_application
+import bookmarks_facade
+
+fn module(records, uow, scope) {
+    return bookmarks_facade.bind(bookmarks_application.service(records, uow, scope))
+}

@@ -21,14 +21,17 @@ case "$(shasum -a 256 < "$(command -v "$AYIZE")")" in
 esac
 
 echo "-- check"
-for p in pkgs/* shop/* apps/*; do
+for p in pkgs/* shop/* examples/* apps/*; do
   # `ayize test` does not resolve transitive packages from the manifest, so each package
   # needs its own ayize_modules; `ayize check` reads one file, not its imports.
-  (cd "$p" && "$AYIZE" update >/dev/null && "$AYIZE" check)
+  (cd "$p" && "$AYIZE" update >/dev/null && for f in src/*.az; do "$AYIZE" check "$f"; done)
 done
 echo "-- layers"; "$AYIZE" run lint.az
 echo "-- decisions"; "$AYIZE" run adr.az
 echo "-- tests"; (cd apps/shop_api && env -u TEST_DATABASE_URL "$AYIZE" test src/shop_test.az)
+echo "-- a module in one package, run and built"
+(cd apps/bookmarks_demo && "$AYIZE" test src/bookmarks_test.az && "$AYIZE" build >/dev/null)
+[ "$(cd "$(mktemp -d)" && "$OLDPWD/apps/bookmarks_demo/build/bookmarks_demo")" = '201 200 ["Ayize"]' ] || { echo "FAIL the built bookmarks_demo does not answer"; exit 1; }
 
 
 # A fresh schema in the database of TEST_DATABASE_URL. It is EMPTIED, so its name must

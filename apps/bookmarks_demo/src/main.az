@@ -1,0 +1,12 @@
+// Saves a bookmark and lists them, with no socket. `check.sh` runs the executable that
+// `ayize build` makes of it: a package of several files must work there too.
+import demo
+import ondjango_store
+
+fn main() {
+    let app = demo.compose(ondjango_store.memory())
+    app.build_all()?
+    let saved = demo.ask(app, "POST", "/v1/bookmarks", "all", "{\"title\":\"Ayize\"}")
+    let all = demo.ask(app, "GET", "/v1/bookmarks", "read", nil)
+    print("${saved["status"]} ${all["status"]} [${all["body"]["items"].map(fn(r) => "\"${r["title"]}\"").join(",")}]")
+}

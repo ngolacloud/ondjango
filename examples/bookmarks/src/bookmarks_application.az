@@ -1,0 +1,43 @@
+// Application of `bookmarks`: the use cases, over ports. No transport and no store.
+import bookmarks_domain
+import bookmarks_facade
+
+contract UnitOfWork {
+    fn transaction(self, scope, work)
+    fn read(self, scope, work)
+    fn new_id(self) -> string
+}
+
+struct RecordService {
+    records: any
+    uow: any
+    scope: any
+}
+
+/// `scope` is chosen by the composition root: this module is single-tenant.
+fn service(records, uow: UnitOfWork, scope) {
+    return RecordService { records: records, uow: uow, scope: scope }
+}
+
+fn to_dto(record) {
+    return {"id": record.id, "title": record.title}
+}
+
+fn as_invalid(result) {
+    return match result { Ok(v) => { Ok(v) }, Err(e) => { Err(bookmarks_facade.invalid(e)) } }
+}
+
+impl RecordService {
+    /// Saves the record and publishes its event in one transaction.
+    fn create(self, cmd) {
+        let record = as_invalid(bookmarks_domain.new_record(self.uow.new_id(), cmd["title"]))?
+        return as_invalid(self.uow.transaction(self.scope, fn(tx) {
+        self.records.save_record(tx, record)
+        tx.publish(bookmarks_facade.created(), to_dto(record))
+        return Ok(to_dto(record))
+    }))
+    }
+    fn list_all(self) {
+        return Ok({"items": self.uow.read(self.scope, fn(tx) => self.records.list_records(tx)).map(to_dto)})
+    }
+}

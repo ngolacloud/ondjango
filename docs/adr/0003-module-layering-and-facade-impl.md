@@ -18,7 +18,7 @@ Cinco camadas com dependências num só sentido. Em Rust é o grafo de crates qu
 
 ## Estado da implementação
 
-Construído. O `check.sh` corre o `lint.az` sobre os dez pacotes de `shop/`.
+Construído. O `check.sh` corre o `lint.az` sobre os pacotes de `shop/` e de `examples/`. Um módulo pequeno pode ser um só pacote ([ADR 0058](0058-lite-module-shape.md)).
 
 ## Consequências
 

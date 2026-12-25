@@ -1,0 +1,19 @@
+// Infrastructure of `bookmarks`: the repository port over the transactional store.
+import bookmarks_domain
+
+struct TxRecordRepository {
+    table: string
+}
+
+fn record_repository() {
+    return TxRecordRepository { table: "bookmarks" }
+}
+
+impl TxRecordRepository {
+    fn save_record(self, tx, record) {
+        tx.put(self.table, record.id, {"id": record.id, "title": record.title})
+    }
+    fn list_records(self, tx) {
+        return tx.scan(self.table).map(fn(row) => bookmarks_domain.restore(row["id"], row["title"]))
+    }
+}

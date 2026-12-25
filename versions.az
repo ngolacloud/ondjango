@@ -17,7 +17,7 @@ fn main() {
     let seiva = known["SEIVA_VERSION"]
     let ayize = known["AYIZE_VERSION"]
     let expected = [("apps/shop_api/src/shop.az", "ondjango_http.app(\"Ondjango service\", \"${own}\","), ("README.md", "| Ondjango | ${own} |"), ("README.md", "| Seiva (Rust) | ${seiva} |"), ("README.md", "| Ayize (linguagem) | ${ayize} |"), ("README.md", "releases/tag/v${ayize})"), ("docs/adr/README.md", "com a Ayize ${ayize} e o Seiva ${seiva}.")]
-    for group in ["pkgs", "shop", "apps"] {
+    for group in ["pkgs", "shop", "examples", "apps"] {
         for name in fs.read_dir(group)?.sort() {
             expected.push(("${group}/${name}/Ayize.toml", "version = \"${own}\""))
         }

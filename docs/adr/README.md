@@ -6,9 +6,9 @@ passa a ser em Ayize. Os que começam em 0100 são do Ondjango. O 0023 e os 0051
 
 | Estado | Quer dizer | Quantos |
 |---|---|---|
-| Aceite, construído | decidido, e o código está cá | 20 |
+| Aceite, construído | decidido, e o código está cá | 21 |
 | Aceite, construído em parte | decidido; o ADR diz o que falta | 9 |
-| Proposto | desenho por aprovar, sem código | 26 |
+| Proposto | desenho por aprovar, sem código | 25 |
 | Bloqueado pela Ayize | falta algo na linguagem ou na stdlib; o ADR diz o quê | 7 |
 | Não se aplica | só faz sentido em Rust | 1 |
 
@@ -17,7 +17,8 @@ O estado descreve o código em 2026-12-24, com a Ayize 0.54.0 e o Seiva 0.5.1. Q
 
 ## Por onde começar
 
-1. [ADR 0058](0058-lite-module-shape.md): módulo num só pacote, possível desde a Ayize 0.54.0.
+1. [ADR 0059](0059-development-token.md): token de desenvolvimento, para deixar de haver um escrito no código.
+2. [ADR 0029](0029-bola-lint-fitness-function.md): o lint recusar o âmbito global sem revisão.
 
 O que mais desbloqueava, do lado da Ayize: assinaturas RS256 e ES256, cifra autenticada, Argon2, e
 respostas enviadas aos poucos no `http.serve`.
@@ -78,7 +79,7 @@ respostas enviadas aos poucos no `http.serve`.
 | [0055](0055-project-schema-independent-of-the-orm.md) | Esquema das bases de dados do projecto | Proposto |
 | [0056](0056-cloud-native-platform-framework.md) | Fronteira dos pacotes e serviços separados | Aceite, construído em parte |
 | [0057](0057-native-duckdb.md) | DuckDB para análise | Proposto |
-| [0058](0058-lite-module-shape.md) | Módulo num só pacote | Proposto |
+| [0058](0058-lite-module-shape.md) | Módulo num só pacote | Aceite, construído |
 | [0059](0059-development-token.md) | Token de desenvolvimento | Proposto |
 | [0060](0060-generated-persistence.md) | Persistência gerada | Proposto |
 
