@@ -12,12 +12,12 @@ passa a ser em Ayize. Os que começam em 0100 são do Ondjango. O 0023 e os 0051
 | Bloqueado pela Ayize | falta algo na linguagem ou na stdlib; o ADR diz o quê | 7 |
 | Não se aplica | só faz sentido em Rust | 1 |
 
-O estado descreve o código em 2026-12-23, com a Ayize 0.53.0 e o Seiva 0.5.1. Quem muda o código muda o ADR, e o
+O estado descreve o código em 2026-12-24, com a Ayize 0.54.0 e o Seiva 0.5.1. Quem muda o código muda o ADR, e o
 `check.sh` confirma que esta lista e os ficheiros dizem o mesmo.
 
 ## Por onde começar
 
-1. [ADR 0106](0106-contain-subscriber-errors.md): conter os erros dos subscritores, assim que houver versão da Ayize.
+1. [ADR 0106](0106-contain-subscriber-errors.md): conter os erros dos subscritores. A Ayize 0.54.0 já traz o que faltava.
 2. [ADR 0026](0026-per-route-load-control.md): prazo e limite de carga por rota.
 
 O que mais desbloqueava, do lado da Ayize: assinaturas RS256 e ES256, cifra autenticada, Argon2, e

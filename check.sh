@@ -14,6 +14,11 @@ AYIZE=${AYIZE:-ayize}
 . ./versions.env
 echo "-- versions"; "$AYIZE" run versions.az
 [ "$("$AYIZE" --version)" = "ayize $AYIZE_VERSION" ] || { echo "FAIL $("$AYIZE" --version) is installed; versions.env asks for $AYIZE_VERSION"; exit 1; }
+# A build of Ayize's `main` gives the number of the last release: only the hash tells them apart.
+case "$(shasum -a 256 < "$(command -v "$AYIZE")")" in
+  "$AYIZE_SHA256 "* | "$AYIZE_SHA256_MACOS "*) ;;
+  *) echo "WARNING: this ayize is not the published $AYIZE_VERSION, so do not record its measurements" ;;
+esac
 
 echo "-- check"
 for p in pkgs/* shop/* apps/*; do
